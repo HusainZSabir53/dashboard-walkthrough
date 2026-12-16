@@ -175,7 +175,8 @@ $S/stills/setup.sh
 | Camera | Zooms to fit the `focus` rectangle (max 2.1x) and glides between segments on the same screen; a new screen cross-fades through white with a small push-in |
 | Spotlight | Blue rounded outline around each `hl` rectangle, the rest dimmed; `tag` is a 2 to 4 word blue callout above the first one |
 | Chapter label | The chapter's `label`, top left, on a plain band (`LABEL_BAND = 84`) so screens never sit under it |
-| Captions | Sentence by sentence, bottom centre, timed to the measured audio |
+| Captions | Sentence by sentence, bottom centre, timed to the measured audio. `WORD_CAPTIONS = True`: words brighten from grey to white as they are spoken |
+| Pointer | `CURSOR = True`: an arrow pointer glides to each spotlight and the spotlight appears as it lands; its tip sits inside the lower-right corner so it never covers a label. `"click": rect` points at that rect instead and adds a click pulse (use it for buttons); `"click": False` hides it for one segment |
 | Voice | Kokoro-82M `af_heart` at 1.05, local and free. 9 to 14 words per screen segment (12 words is about 4.5 s) |
 | Output | `<name>.mp4` (H.264 crf 17), `<name>-share.mp4` (crf 24, about 2.5x smaller, for chat and email) and `<name>-script.md` (every line with its start time). No WebM: nobody used it |
 
@@ -211,12 +212,12 @@ await cap.rec("orders", {                                   // boxes for the spe
 ## 2. Spec
 
 A spec is plain Python (`templates/spec.example.py`): `NAME`, `TITLE`, optional `LABEL_BAND`, `VOICE`,
-`SPEED`, and `SEGS`, played in order. Rects are `(x, y, w, h)` in shot pixels; load `boxes.json` and use them directly.
+`SPEED`, `CURSOR`, `WORD_CAPTIONS`, and `SEGS`, played in order. Rects are `(x, y, w, h)` in shot pixels; load `boxes.json` and use them directly.
 
 ```python
 {"kind": "card", "eyebrow": "WHY IT MATTERS", "title": "...", "sub": "...", "items": ["..."], "numbered": True, "big": True, "say": "..."}
 {"kind": "chapter", "num": 1, "of": 5, "title": "Switch it on", "sub": "...", "label": "top-left label", "say": "First, ..."}
-{"kind": "board", "board": "orders", "focus": "full" | (x, y, w, h), "hl": [rect, ...], "tag": "Late orders", "say": "..."}
+{"kind": "board", "board": "orders", "focus": "full" | (x, y, w, h), "hl": [rect, ...], "tag": "Late orders", "say": "...", "click": rect | False}
 ```
 
 - `focus` is where the camera goes; `hl` is what lights up. Keep `hl` inside `focus`.

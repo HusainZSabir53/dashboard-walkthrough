@@ -10,7 +10,7 @@ A spec file is plain Python with SEGS (list of dicts). Narration wavs come from 
 import sys, os, json, math, re, shutil, subprocess, wave, argparse, importlib.util
 from multiprocessing import Pool
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 W, H, FPS = 1920, 1080, 30
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +104,27 @@ def solve_pose(focus, bw, bh):
     oy = max(min(oy, fy - SY0 / s), fy + fh - SY1 / s)
     return [s, ox, oy]
 
+def speech_bounds(path, thr=0.02):
+    """First and last moment (s) the voice is audible in a narration wav."""
+    with wave.open(path) as w:
+        x = np.abs(np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768); sr = w.getframerate()
+    on = np.nonzero(x > thr)[0]
+    return (on[0] / sr, on[-1] / sr) if len(on) else (0.0, len(x) / sr)
+
+def word_times(text, t0, t1):
+    """Spread the words of a line over [t0, t1] by length, with pauses after commas and full stops."""
+    toks = text.split()
+    wts = [len(re.sub(r"\W", "", w)) + 2.5 + (2.5 if w.endswith(",") else 4.5 if re.search(r"[.?!:]$", w) and k < len(toks) - 1 else 0)
+           for k, w in enumerate(toks)]
+    out, c, tot = [], t0, sum(wts)
+    for w, wt in zip(toks, wts):
+        d = (t1 - t0) * wt / tot; out.append([c, c + d * 0.9, w]); c += d
+    return out
+
+def point_at(r):
+    """Where the pointer tip lands: inside the lower-right corner, so the arrow never covers the label."""
+    return [r[0] + r[2] - min(14, r[2] * 0.2), r[1] + r[3] - min(8, r[3] * 0.25)]
+
 def build_timeline(spec, hires, audio):
     global BAND
     BAND = getattr(spec, "LABEL_BAND", 0)
@@ -129,6 +150,11 @@ def build_timeline(spec, hires, audio):
             d["cont"] = bool(prev and prev["kind"] == "board" and prev["board"] == seg["board"])
             d["prev_pose"] = prev["pose"] if d["cont"] else None
             d["bsize"] = [bw, bh]
+            # cursor: glides to "click" (a rect, with a click pulse) or else to the first highlight
+            tgt = seg.get("click") or (seg["hl"][0] if seg.get("hl") else None)
+            d["cur_to"] = point_at(tgt) if getattr(spec, "CURSOR", False) and tgt and seg.get("click") is not False else None
+            d["cur_click"] = bool(seg.get("click"))
+            d["cur_from"] = prev["cur_to"] if d["cont"] and prev.get("cur_to") else None
         # captions, split by sentence proportional to length
         caps = []
         if seg.get("say"):
@@ -137,8 +163,12 @@ def build_timeline(spec, hires, audio):
                 dd = ad * len(x) / tot
                 caps.append([c, c + dd, x]); c += dd
         d["caps"] = caps
+        if seg.get("say") and getattr(spec, "WORD_CAPTIONS", False):
+            on, off = speech_bounds(os.path.join(audio, a["file"]))
+            d["words"] = word_times(seg["say"], d["audio_start"] + on, d["audio_start"] + off)
         segs.append(d); t += d["dur"]; prev = d
-    return {"segs": segs, "total": t + 0.6, "hires": hires, "name": spec.NAME, "band": BAND}
+    return {"segs": segs, "total": t + 0.6, "hires": hires, "name": spec.NAME, "band": BAND,
+            "word_caps": getattr(spec, "WORD_CAPTIONS", False)}
 
 
 # ---------- frame rendering (runs in workers) ----------
@@ -204,14 +234,48 @@ def highlight(canvas, rects, tag, alpha, s, ox, oy):
         if y < max(64, TL.get("band", 0) + 4): y = d + 8
         pill(canvas, x, y, tag, 30, (255, 255, 255), BLUE, alpha, wght=700, padx=18, pady=7, radius=12)
 
+CUR_GO, CUR_AT = 0.45, 1.15     # cursor starts moving / arrives (s into the segment); the spotlight waits for it
+
+def cursor(canvas, seg, t, s, ox, oy):
+    to = seg["cur_to"]
+    end = ((to[0] - ox) * s, (to[1] - oy) * s)
+    if seg["cur_from"]:
+        fr = seg["cur_from"]; start = ((fr[0] - ox) * s, (fr[1] - oy) * s)
+    else:
+        start = (end[0] + 260, H + 60)          # enters from below
+    e = ease((t - CUR_GO) / (CUR_AT - CUR_GO))
+    x, y = start[0] + (end[0] - start[0]) * e, start[1] + (end[1] - start[1]) * e
+    k, size = 3, 160
+    sc = 1.0
+    if seg["cur_click"]:
+        u = (t - CUR_AT - 0.1) / 0.28
+        if 0 <= u <= 1: sc = 1 - 0.14 * math.sin(math.pi * u)
+    layer = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0)); d = ImageDraw.Draw(layer); c = size * k / 2
+    if seg["cur_click"]:
+        u = (t - CUR_AT - 0.1) / 0.6
+        if 0 <= u <= 1:
+            rr = (10 + 34 * ease(u)) * k
+            d.ellipse((c - rr, c - rr, c + rr, c + rr), outline=BLUE + (int(200 * (1 - u)),), width=3 * k)
+    arrow = [(0, 0), (0, 25), (6, 19.5), (10, 28.5), (14, 26.8), (10.2, 18), (18, 18)]   # classic pointer, tip at (0, 0)
+    pts = lambda dx, dy, g: [(c + (px * 1.5 * sc + dx) * k, c + (py * 1.5 * sc + dy) * k) for px, py in arrow]
+    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0)); ImageDraw.Draw(shadow).polygon(pts(1.5, 2.5, 0), fill=(15, 23, 42, 90))
+    layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
+    d = ImageDraw.Draw(layer)
+    d.polygon(pts(0, 0, 0), fill=(255, 255, 255, 255), outline=(15, 23, 42, 255), width=int(1.6 * k))
+    layer = layer.resize((size, size), Image.LANCZOS)
+    canvas.paste(layer, (int(x - size / 2), int(y - size / 2)), layer)
+
 def render_board(seg, t):
     img = get_board(seg["board"]); bw, bh = seg["bsize"]
     s, ox, oy = camera(seg, t)
     canvas = Image.new("RGB", (W, H), BG)
     draw_board(canvas, img, s, ox, oy, bw, bh)
-    a = min(ease((t - HL_IN) / HL_FADE), ease((seg["dur"] - t) / 0.3))
+    hl_in = CUR_AT if seg.get("cur_to") else HL_IN
+    a = min(ease((t - hl_in) / HL_FADE), ease((seg["dur"] - t) / 0.3))
     if seg.get("hl"):
         highlight(canvas, seg["hl"], seg.get("tag"), a, s, ox, oy)
+    if seg.get("cur_to"):
+        cursor(canvas, seg, t, s, ox, oy)
     if TL.get("band"):
         ImageDraw.Draw(canvas).rectangle((0, 0, W, TL["band"]), fill=BG)
         ImageDraw.Draw(canvas).line((0, TL["band"], W, TL["band"]), fill=(203, 213, 225), width=2)
@@ -294,11 +358,28 @@ def caption(canvas, t):
                 patch = Image.new("RGBA", (bw_, bh_), (0, 0, 0, 0))
                 ImageDraw.Draw(patch).rounded_rectangle((0, 0, bw_ - 1, bh_ - 1), 18, fill=(15, 23, 42, 222))
                 dd = ImageDraw.Draw(patch)
-                for k, ln in enumerate(lines):
-                    dd.text(((bw_ - text_w(ln, f)) / 2, 14 + k * lh), ln, font=f, fill=(255, 255, 255, 255))
+                if TL.get("word_caps") and seg.get("words"):
+                    caption_words(dd, seg, x, lines, f, bw_, lh, t)
+                else:
+                    for k, ln in enumerate(lines):
+                        dd.text(((bw_ - text_w(ln, f)) / 2, 14 + k * lh), ln, font=f, fill=(255, 255, 255, 255))
                 if al < 1: patch.putalpha(patch.getchannel("A").point(lambda v: int(v * al)))
                 canvas.paste(patch, ((W - bw_) // 2, H - 44 - bh_), patch)
                 return
+
+def caption_words(dd, seg, sentence, lines, f, bw_, lh, t):
+    """Words brighten from grey to white as they are spoken."""
+    ws = seg["words"]; n0 = sum(len(c[2].split()) for c in seg["caps"][:[c[2] for c in seg["caps"]].index(sentence)])
+    k = n0; sp = text_w(" ", f)
+    for li, ln in enumerate(lines):
+        x = (bw_ - text_w(ln, f)) / 2; y = 14 + li * lh
+        for w in ln.split():
+            a, b = (ws[k][0], ws[k][1]) if k < len(ws) else (0, 0)
+            ww = text_w(w, f)
+            u = ease((t - a) / 0.12)
+            col = tuple(int(lo + (255 - lo) * u) for lo in (110, 124, 146)) + (255,)
+            dd.text((x, y), w, font=f, fill=col)
+            x += ww + sp; k += 1
 
 def render_frame(t):
     segs = TL["segs"]
