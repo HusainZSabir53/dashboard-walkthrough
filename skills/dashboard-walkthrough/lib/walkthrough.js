@@ -349,4 +349,4 @@ async function runWalkthrough(config) {
   }
 }
 
-module.exports = { runWalkthrough, DESKTOP, PHONE };
+module.exports = { runWalkthrough, ensureDeps, DESKTOP, PHONE };

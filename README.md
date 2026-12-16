@@ -1,8 +1,9 @@
 # dashboard-walkthrough
 
-A Claude Code skill that records a **narrated walkthrough video of a running web dashboard** — 1080p MP4 with neural-TTS voiceover, a soft cursor overlay, identity and section chips, and a phone-view segment.
+A Claude Code skill that makes **narrated walkthrough videos of web apps**: 1080p MP4 with voiceover and captions, in two modes.
 
-You write a scene list (what to show, what to say). The engine handles cursor movement, highlight rings, TTS, timing, and the H.264 encode.
+- **Live recording.** You write a scene list (what to show, what to say); the engine drives the running app in a browser with a soft cursor, highlight rings, identity and section chips and a phone-view segment, then muxes neural-TTS narration.
+- **Stills tour.** You capture the real screens as 3x screenshots (read-only, safe on a shared site) or render design boards, then write a spec of chapters and segments. The engine zooms and pans across the stills, spotlights the elements you name, adds tags, captions and chapter cards, and narrates with a local Kokoro voice.
 
 ## Install
 
@@ -20,24 +21,44 @@ git clone https://github.com/HusainZSabir53/dashboard-walkthrough /tmp/dw
 cp -r /tmp/dw/skills/dashboard-walkthrough .claude/skills/
 ```
 
-Either way there is nothing else to set up: the engine installs its own Node dependencies
+Live recording needs nothing else: the engine installs its own Node dependencies
 and downloads Chromium on first use. Requires Node 18+. TTS uses the free Microsoft Edge
 neural voices (network needed at synthesis time, no key).
 
+The stills tour also needs Python 3.10+ and one setup run, which makes a venv (Pillow, numpy,
+kokoro-onnx) and downloads the Kokoro-82M model (~340 MB) to `~/.cache/kokoro`:
+
+```bash
+skills/dashboard-walkthrough/stills/setup.sh
+```
+
 ## Use
 
-In Claude Code: *"make a walkthrough video of this dashboard"* — the skill triggers on walkthrough / demo video / product tour / screen recording / handover video.
+In Claude Code: *"make a walkthrough video of this dashboard"* or *"make an explainer video of this feature from the screens"*. The skill triggers on walkthrough / demo video / product tour / screen recording / feature explainer / handover video, and picks the mode.
 
-Or drive it directly:
+Or drive it directly. Live recording:
 
 ```bash
 node walkthrough/<app>.cjs --rehearse   # dry run: verifies every selector, no video, no TTS
 node walkthrough/<app>.cjs              # synthesise narration, record, mux, encode
 ```
 
-See [SKILL.md](skills/dashboard-walkthrough/SKILL.md) for the four-phase process, scene format, driver API, and the gotchas learned the hard way. [templates/scenes.example.js](skills/dashboard-walkthrough/templates/scenes.example.js) is a starter scene list.
+Stills tour (`S` is the skill folder):
 
-## Example: the first video it produced
+```bash
+node walkthrough/capture.mjs                                                    # 3x shots + boxes.json
+$S/stills/.venv/bin/python $S/stills/narrate.py walkthrough/spec.py walkthrough/audio
+$S/stills/.venv/bin/python $S/stills/engine.py frames walkthrough/spec.py 12 40 --hires walkthrough/shots --audio walkthrough/audio --work walkthrough/work
+$S/stills/.venv/bin/python $S/stills/engine.py build  walkthrough/spec.py --hires walkthrough/shots --audio walkthrough/audio --work walkthrough/work --out out --name tour
+```
+
+`build` writes `tour.mp4`, `tour-share.mp4` (about 2.5x smaller, for chat and email) and `tour-script.md` (every line with its start time).
+
+See [SKILL.md](skills/dashboard-walkthrough/SKILL.md) for both processes, the house styles, the scene and spec formats, and the gotchas learned the hard way. Starters: [scenes.example.js](skills/dashboard-walkthrough/templates/scenes.example.js), [capture.example.mjs](skills/dashboard-walkthrough/templates/capture.example.mjs), [spec.example.py](skills/dashboard-walkthrough/templates/spec.example.py).
+
+## Examples
+
+### Live recording: the first video it produced
 
 A handover walkthrough of a government economic-intelligence dashboard (React/Vite front end, FastAPI + ClickHouse back end), recorded against live data on a local stack.
 
@@ -48,16 +69,34 @@ A handover walkthrough of a government economic-intelligence dashboard (React/Vi
 
 Everything that run taught is folded into [SKILL.md](skills/dashboard-walkthrough/SKILL.md): init scripts fire before `document.documentElement` exists, a shared TTS socket dies partway through a long script, `:has-text()` is not CSS, and phone view renders top-left rather than centred.
 
+### Stills tours: feature explainers
+
+Three explainers for an enterprise SaaS feature, each between 3½ and 4 minutes, built with the same engine and the same look:
+
+- **Two design walkthroughs** of a feature not built yet: 19 design boards each, rendered from their HTML at 3x, 43 and 48 segments in 6 to 7 chapters.
+- **One tour of the shipped feature on a shared pilot site**: 12 real screens (employee and admin views, side panels, dialogs) captured read-only, 44 segments in 7 chapters, 3 min 42 s. An admin and two employee test accounts; every write request from the page was blocked, and the one thing the script changed (the admin's active organisation) was put back in a `finally`.
+- Each line was re-voiced and re-rendered several times after review without touching the captures: narration is cached per line, and a full re-render takes a few minutes.
+
+What those builds taught is in the "Stills tour" half of [SKILL.md](skills/dashboard-walkthrough/SKILL.md): grow the window past inner scroll panes before the shot, measure boxes in the same state as the shot, keep a plain band for the chapter label, look at stills before the full render, and leave disclaimers out of the video.
+
 ## Layout
 
 ```
 .claude-plugin/plugin.json          plugin manifest
 .claude-plugin/marketplace.json     lets this repo serve as its own marketplace
 skills/dashboard-walkthrough/
-  SKILL.md                          process + house style + gotchas
-  lib/walkthrough.js                engine: overlay, driver, TTS, mux, self-bootstrap
+  SKILL.md                          both modes: process, house style, gotchas
+  lib/walkthrough.js                live engine: overlay, driver, TTS, mux, self-bootstrap
   lib/package.json                  playwright · msedge-tts · ffmpeg-static · ffprobe-static
-  templates/scenes.example.js       starter scenes
+  stills/capture.mjs                3x read-only screen capture + element boxes
+  stills/check_boxes.py             draws the boxes on the shots to check them
+  stills/narrate.py                 Kokoro-82M narration, one cached WAV per line
+  stills/engine.py                  zoom/pan, spotlight, tags, captions, cards, encode
+  stills/setup.sh                   venv + Kokoro model, once
+  stills/fonts/                     Inter (SIL Open Font License)
+  templates/scenes.example.js       starter scenes (live)
+  templates/capture.example.mjs     starter capture (stills)
+  templates/spec.example.py         starter spec (stills)
 ```
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Inter is under the SIL Open Font License ([stills/fonts/OFL.txt](skills/dashboard-walkthrough/stills/fonts/OFL.txt)).

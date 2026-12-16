@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "dashboard-walkthrough",
-      "description": "Record a narrated 1080p walkthrough video of a running web dashboard — Playwright capture, neural TTS, cursor and caption overlays, finished MP4.",
+      "description": "Narrated 1080p walkthrough videos of web apps: live Playwright recordings, or stills tours with zoom, spotlight, captions and chapter cards.",
       "source": "./",
       "category": "productivity"
     }
