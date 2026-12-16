@@ -2,6 +2,7 @@
 //   const cap = await startCapture({ out: "walkthrough/shots", baseUrl: "http://localhost:3000" });
 //   await cap.page.goto(cap.baseUrl + "/"); await cap.fit(); await cap.shot("home");
 //   await cap.rec("home", { card: () => cap.tbox("Welcome back", 1), save: () => cap.sbox("button[type=submit]") });
+//   await cap.burst("search", async (b) => { await b.type(cap.page.locator("#search"), "Jun"); await b.hold(0.5); });
 //   await cap.close();
 // Boxes are [x, y, w, h] in CSS px of the full-page shot, which is what spec rects use.
 import { createRequire } from "node:module";
@@ -92,5 +93,50 @@ export async function startCapture({ out, baseUrl = "", width = 1440, height = 9
     writeFileSync(boxesFile, JSON.stringify(boxes, null, 1));
   }
 
-  return { browser, context, page, baseUrl, boxes, tbox, sbox, fit, shot, rec, sleep, close: () => browser.close() };
+  // Motion as a burst of 3x frames, each taken after one small step, so playback is smooth however slow the
+  // screenshots are. Writes <out>/<name>/NNNN.png + frames.json, and <name>.png (the last frame) for the still.
+  // b.frame(dt) shoots and moves the clock on by dt seconds; b.hold(s) adds time with no new frame;
+  // b.type(locator, text) types one letter per frame; b.animate(trigger) steps the CSS transitions a click starts;
+  // b.run(ms) advances timers (setInterval streaming) on a page that called page.clock.install() before loading.
+  async function burst(name, fn, { fps = 15 } = {}) {
+    const dir = path.join(out, name); mkdirSync(dir, { recursive: true });
+    const frames = []; let t = 0;
+    const frame = async (dt = 1 / fps) => {
+      const file = String(frames.length).padStart(4, "0") + ".png";
+      await page.screenshot({ path: path.join(dir, file) }); frames.push({ file, t: +t.toFixed(3) }); t += dt;
+    };
+    const b = {
+      frame, hold: async (sec) => { t += sec; },
+      async type(locator, text, cps = 14) {
+        await locator.click(); await page.mouse.move(width - 5, 5); await frame();
+        for (const ch of text) { await page.keyboard.type(ch); await frame(1 / cps); }
+      },
+      async animate(trigger, n = 12) {
+        await frame();
+        await trigger();
+        const ms = await page.evaluate(() => {
+          document.body.offsetWidth;   // start any pending transitions
+          const as = document.getAnimations(); as.forEach((a) => { a.pause(); a.currentTime = 0; });
+          return Math.max(0, ...as.map((a) => a.effect.getComputedTiming().endTime || 0));
+        });
+        for (let k = 1; k <= n; k++) {
+          await page.evaluate((v) => document.getAnimations().forEach((a) => { a.currentTime = v; }), (ms * k) / n);
+          await frame(ms / n / 1000);
+        }
+        await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()));
+      },
+      async run(ms, steps = Math.round((ms / 1000) * fps)) {
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1));   // timers move only with the frames
+        for (let k = 0; k < steps; k++) { await page.clock.runFor(ms / steps); await frame(ms / steps / 1000); }
+      },
+    };
+    await fn(b);
+    if (!frames.length) await frame();
+    const last = frames[frames.length - 1];
+    writeFileSync(path.join(dir, "frames.json"), JSON.stringify({ frames, length: +t.toFixed(3) }, null, 1));
+    writeFileSync(path.join(out, name + ".png"), readFileSync(path.join(dir, last.file)));
+    console.log("burst", name, frames.length, "frames,", t.toFixed(2), "s");
+  }
+
+  return { browser, context, page, baseUrl, boxes, tbox, sbox, fit, shot, rec, burst, sleep, close: () => browser.close() };
 }

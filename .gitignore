@@ -4,3 +4,7 @@ node_modules/
 *.webm
 skills/dashboard-walkthrough/stills/.venv/
 __pycache__/
+examples/*/shots/
+examples/*/audio*/
+examples/*/work*/
+examples/*/out/

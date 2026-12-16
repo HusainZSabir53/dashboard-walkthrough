@@ -156,11 +156,18 @@ def build_timeline(spec, hires, audio):
         d["audio_start"] = t + LEAD
         d["audio_dur"] = ad
         d["dur"] = max(MIN_DUR[kind], LEAD + ad + TAIL)
-        d["label"] = label if kind == "board" else ""
+        if kind == "board" and seg.get("burst"):
+            # motion: frames from cap.burst(), played from play_at; the still <board>.png is its last frame
+            fj = json.load(open(os.path.join(hires, seg["board"], "frames.json")))
+            d["frames"] = [[f["t"], seg["board"] + "/" + f["file"][:-4]] for f in fj["frames"]]
+            d["play_at"] = seg.get("play_at", (CUR_AT + 0.3) if getattr(spec, "CURSOR", False) and (seg.get("click") or seg.get("hl")) else 0.6)
+            d["dur"] = max(d["dur"], d["play_at"] + fj.get("length", d["frames"][-1][0]) + 0.9)
+        d["label"] = seg.get("label", label) if kind == "board" else ""   # a segment may set its own label
         if kind == "board":
             bw, bh = board_size(hires, seg["board"])
             d["pose"] = solve_pose(seg.get("focus", "full"), bw, bh)
-            d["cont"] = bool(prev and prev["kind"] == "board" and prev["board"] == seg["board"])
+            # same screen continues (camera glides, no dip to white); "cont": True also joins a new state of the same page
+            d["cont"] = bool(prev and prev["kind"] == "board" and (prev["board"] == seg["board"] or seg.get("cont")))
             d["prev_pose"] = prev["pose"] if d["cont"] else None
             d["bsize"] = [bw, bh]
             # cursor: glides to "click" (a rect, with a click pulse) or else to the first highlight
@@ -182,7 +189,7 @@ def build_timeline(spec, hires, audio):
         segs.append(d); t += d["dur"]; prev = d
     return {"segs": segs, "total": t + 0.6, "hires": hires, "name": spec.NAME, "band": BAND,
             "word_caps": getattr(spec, "WORD_CAPTIONS", False), "frame": getattr(spec, "FRAME", False),
-            "music": getattr(spec, "MUSIC", None), "sfx": getattr(spec, "SFX", False)}
+            "music": getattr(spec, "MUSIC", None), "sfx": getattr(spec, "SFX", False), "blur": getattr(spec, "BLUR", False)}
 
 
 # ---------- frame rendering (runs in workers) ----------
@@ -250,6 +257,10 @@ def highlight(canvas, rects, tag, alpha, s, ox, oy):
 
 CUR_GO, CUR_AT = 0.45, 1.15     # cursor starts moving / arrives (s into the segment); the spotlight waits for it
 
+ARROW = [(0, 0), (0, 25), (6, 19.5), (10, 28.5), (14, 26.8), (10.2, 18), (18, 18)]
+HAND = [(-1.7, 0), (1.7, 0), (2, 0.7), (2, 7.3), (4, 6.7), (6, 7.3), (8, 8), (10, 9.3), (10, 16), (8, 20), (0, 20),
+        (-4, 14.7), (-6, 10), (-4.7, 8.7), (-2, 10.7), (-2, 0.7)]
+
 def cursor(canvas, seg, t, s, ox, oy):
     to = seg["cur_to"]
     end = ((to[0] - ox) * s, (to[1] - oy) * s)
@@ -270,20 +281,47 @@ def cursor(canvas, seg, t, s, ox, oy):
         if 0 <= u <= 1:
             rr = (10 + 34 * ease(u)) * k
             d.ellipse((c - rr, c - rr, c + rr, c + rr), outline=BLUE + (int(200 * (1 - u)),), width=3 * k)
-    arrow = [(0, 0), (0, 25), (6, 19.5), (10, 28.5), (14, 26.8), (10.2, 18), (18, 18)]   # classic pointer, tip at (0, 0)
-    pts = lambda dx, dy, g: [(c + (px * 1.5 * sc + dx) * k, c + (py * 1.5 * sc + dy) * k) for px, py in arrow]
-    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0)); ImageDraw.Draw(shadow).polygon(pts(1.5, 2.5, 0), fill=(15, 23, 42, 90))
+    # a dark arrow while moving; on "click" segments it turns into a pointing hand once it lands. Tip at (0, 0).
+    hand = seg["cur_click"] and t >= CUR_AT - 0.05
+    shape = HAND if hand else ARROW
+    z = 1.5 * sc * (1.35 if hand else 1)
+    pts = lambda dx, dy: [(c + (px * z + dx) * k, c + (py * z + dy) * k) for px, py in shape]
+    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0)); ImageDraw.Draw(shadow).polygon(pts(1.5, 2.5), fill=(15, 23, 42, 90))
     layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
     d = ImageDraw.Draw(layer)
-    d.polygon(pts(0, 0, 0), fill=(255, 255, 255, 255), outline=(15, 23, 42, 255), width=int(1.6 * k))
+    if hand:
+        d.polygon(pts(0, 0), fill=(255, 255, 255, 255), outline=(17, 24, 39, 255), width=int(1.6 * k))
+        for fx in (2, 4, 6):
+            d.line([(c + fx * z * k, c + 7.3 * z * k), (c + fx * z * k, c + 11.3 * z * k)], fill=(17, 24, 39, 255), width=int(1.2 * k))
+    else:
+        d.polygon(pts(0, 0), fill=(17, 24, 39, 255), outline=(255, 255, 255, 255), width=int(1.6 * k))
     layer = layer.resize((size, size), Image.LANCZOS)
     canvas.paste(layer, (int(x - size / 2), int(y - size / 2)), layer)
 
+def board_at(seg, t):
+    """The still, or for a burst the frame showing at t."""
+    if not seg.get("frames"):
+        return get_board(seg["board"])
+    bt = t - seg["play_at"]; name = seg["frames"][0][1]
+    for ft, fn in seg["frames"]:
+        if ft <= bt: name = fn
+        else: break
+    return get_board(name)
+
 def render_board(seg, t):
-    img = get_board(seg["board"]); bw, bh = seg["bsize"]
+    img = board_at(seg, t); bw, bh = seg["bsize"]
     s, ox, oy = camera(seg, t)
     canvas = Image.new("RGB", (W, H), BG)
     draw_board(canvas, img, s, ox, oy, bw, bh)
+    if TL.get("blur") and t < MOVE:
+        # motion blur on camera moves (spec BLUR): average with poses a few ms either side when the move is fast
+        s2, ox2, oy2 = camera(seg, min(MOVE, t + 1 / 60))
+        if abs((ox2 - ox) * s) + abs((oy2 - oy) * s) + abs(s2 - s) / s * W > 6:
+            acc = np.asarray(canvas, np.float32)
+            for dt in (-1 / 90, 1 / 90):
+                c2 = Image.new("RGB", (W, H), BG); draw_board(c2, img, *camera(seg, max(0, t + dt)), bw, bh)
+                acc += np.asarray(c2, np.float32)
+            canvas = Image.fromarray((acc / 3).astype(np.uint8))
     hl_in = CUR_AT if seg.get("cur_to") else HL_IN
     a = min(ease((t - hl_in) / HL_FADE), ease((seg["dur"] - t) / 0.3))
     if seg.get("hl"):

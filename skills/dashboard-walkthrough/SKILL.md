@@ -176,9 +176,10 @@ $S/stills/setup.sh
 | Spotlight | Blue rounded outline around each `hl` rectangle, the rest dimmed; `tag` is a 2 to 4 word blue callout above the first one |
 | Chapter label | The chapter's `label`, top left, on a plain band (`LABEL_BAND = 84`) so screens never sit under it |
 | Captions | Sentence by sentence, bottom centre, timed to the measured audio. `WORD_CAPTIONS = True`: words brighten from grey to white as they are spoken |
-| Pointer | `CURSOR = True`: an arrow pointer glides to each spotlight and the spotlight appears as it lands; its tip sits inside the lower-right corner so it never covers a label. `"click": rect` points at that rect instead and adds a click pulse (use it for buttons); `"click": False` hides it for one segment |
+| Pointer | `CURSOR = True`: a dark arrow pointer glides to each spotlight and the spotlight appears as it lands; its tip sits inside the lower-right corner so it never covers a label. `"click": rect` points at that rect instead, turns into a pointing hand as it lands and adds a click pulse (use it for buttons and links); `"click": False` hides it for one segment |
 | Studio frame | `FRAME = True`: the screen sits in a rounded window with a slim title bar (the chapter label goes there) on a soft gradient, the page fills the window like a browser, and captions get their own strip below it instead of covering the screen. Ignores `LABEL_BAND` |
 | Sound | `MUSIC = "bed"`: a quiet built-in music bed (made in code, free to use) about 13 dB under the voice, dipping further while it speaks; or a path to your own royalty-free track. `SFX = True`: a soft whoosh on each new screen and a light click on `"click"` segments |
+| Motion | `"burst": True` on a segment plays a burst captured with `cap.burst()` (typing, a panel sliding in, a reply streaming) inside the same camera, pointer and captions. Two or three per tour is what makes it feel like a working product. `BLUR = True` adds motion blur to fast camera moves |
 | Voice | Kokoro-82M `af_heart` at 1.05, local and free. 9 to 14 words per screen segment (12 words is about 4.5 s) |
 | Output | `<name>.mp4` (H.264 crf 17), `<name>-share.mp4` (crf 24, about 2.5x smaller, for chat and email) and `<name>-script.md` (every line with its start time). No WebM: nobody used it |
 
@@ -207,6 +208,17 @@ await cap.rec("orders", {                                   // boxes for the spe
 - `fit()` also grows past inner scroll panes (a scrolling `<main>` in a fixed shell), which `fullPage`
   screenshots miss. For a side panel or dialog, set the window back to 1440x900 first, open it, then shoot.
 - `shot()` blurs focus and parks the mouse, so no focus ring or hover state lands in the still.
+- **Motion**: `cap.burst(name, async (b) => ...)` takes a burst of 3x frames, one per small step, so playback
+  is smooth however slow the screenshots are. It writes `shots/<name>/` and `shots/<name>.png` (the last frame,
+  for still segments after it).
+  - `await b.type(page.locator("#search"), "Jun")` types one letter per frame; `await b.hold(0.6)` holds.
+  - `await b.animate(() => page.click("#open-timeline"))` steps the CSS transitions the click starts (Web Animations API).
+  - `await b.run(4000)` advances timers, for text that streams in with `setInterval`. It needs
+    `await page.clock.install()` before the page loads.
+  - Then a segment `{"kind": "board", "board": "search", "burst": True, ...}` plays it. Playback starts at
+    `play_at` (default: just after the pointer lands), and the segment grows to fit the burst.
+  - The still before a burst is usually the same page: give the burst segment `"cont": True` so the camera
+    glides on instead of dipping through white (both shots must be the same size).
 - Design boards not built yet: point `page.goto` at each board's `file://` HTML and shoot it the same way.
 - Check every box by eye before writing the spec:
   `$S/stills/.venv/bin/python $S/stills/check_boxes.py walkthrough/shots` draws them on `shots/check/*.png`.
@@ -214,13 +226,13 @@ await cap.rec("orders", {                                   // boxes for the spe
 ## 2. Spec
 
 A spec is plain Python (`templates/spec.example.py`): `NAME`, `TITLE`, optional `LABEL_BAND`, `VOICE`,
-`SPEED`, `CURSOR`, `WORD_CAPTIONS`, `FRAME`, `MUSIC`, `SFX`, and `SEGS`, played in order. For a polished tour,
+`SPEED`, `CURSOR`, `WORD_CAPTIONS`, `FRAME`, `MUSIC`, `SFX`, `BLUR`, and `SEGS`, played in order. For a polished tour,
 turn all of them on (see the template); every one is off by default. Rects are `(x, y, w, h)` in shot pixels; load `boxes.json` and use them directly.
 
 ```python
 {"kind": "card", "eyebrow": "WHY IT MATTERS", "title": "...", "sub": "...", "items": ["..."], "numbered": True, "big": True, "say": "..."}
 {"kind": "chapter", "num": 1, "of": 5, "title": "Switch it on", "sub": "...", "label": "top-left label", "say": "First, ..."}
-{"kind": "board", "board": "orders", "focus": "full" | (x, y, w, h), "hl": [rect, ...], "tag": "Late orders", "say": "...", "click": rect | False}
+{"kind": "board", "board": "orders", "focus": "full" | (x, y, w, h), "hl": [rect, ...], "tag": "Late orders", "say": "...", "click": rect | False, "burst": True, "play_at": 1.2, "cont": True}
 ```
 
 - `focus` is where the camera goes; `hl` is what lights up. Keep `hl` inside `focus`.
