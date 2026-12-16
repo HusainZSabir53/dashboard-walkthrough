@@ -137,6 +137,37 @@ def solve_pose_framed(focus, bw, bh):
     oy = min(max(fy + fh / 2 - H / 2 / s, 0), max(0, bh - H / s))
     return [s, ox, oy]
 
+TAG_SPOTS = ("al", "ar", "bl", "br")   # above-left, above-right, below-left, below-right of the first highlight
+_gray = {}
+def board_gray(hires, name):
+    if name not in _gray:
+        with Image.open(os.path.join(hires, name + ".png")) as im:
+            _gray[name] = np.asarray(im.convert("L").resize((im.width // HI, im.height // HI), Image.BILINEAR), np.float32)
+    return _gray[name]
+
+def tag_box(spot, scr, tw, th):
+    a, b, c, d = scr
+    x = min(max(24, a + 6 if spot[1] == "l" else c - 6 - tw), W - 24 - tw)
+    return x, (b - th - 6 if spot[0] == "a" else d + 8)
+
+def place_tag(seg, d, hires, frame):
+    """The spot where the tag covers the least: inside the screen, off the other highlights, over the plainest pixels."""
+    s, ox, oy = d["pose"]; pad = 10
+    scr = [((x - ox) * s - pad, (y - oy) * s - pad, (x + w - ox) * s + pad, (y + h - oy) * s + pad) for x, y, w, h in seg["hl"]]
+    tw, th = int(text_w(seg["tag"], font(30, 700))) + 36, 52
+    top, bottom = (8, H - 8) if frame else (max(64, BAND + 4), 905)
+    g = board_gray(hires, seg["board"]); best = None
+    for k, spot in enumerate(TAG_SPOTS):
+        x, y = tag_box(spot, scr[0], tw, th)
+        if y < top or y + th > bottom: continue
+        score = k * 2.0
+        if any(x < c and x + tw > a and y < dd and y + th > b for a, b, c, dd in scr[1:]): score += 1000
+        bx0, by0 = int(max(0, ox + x / s)), int(max(0, oy + y / s))
+        patch = g[by0:int(oy + (y + th) / s), bx0:int(ox + (x + tw) / s)]
+        score += float(patch.std()) if patch.size else 0
+        if best is None or score < best[0]: best = (score, spot)
+    return best[1] if best else "al"
+
 def build_timeline(spec, hires, audio):
     global BAND, FRAMED
     FRAMED = getattr(spec, "FRAME", False)
@@ -162,14 +193,20 @@ def build_timeline(spec, hires, audio):
             d["frames"] = [[f["t"], seg["board"] + "/" + f["file"][:-4]] for f in fj["frames"]]
             d["play_at"] = seg.get("play_at", (CUR_AT + 0.3) if getattr(spec, "CURSOR", False) and (seg.get("click") or seg.get("hl")) else 0.6)
             d["dur"] = max(d["dur"], d["play_at"] + fj.get("length", d["frames"][-1][0]) + 0.9)
+            if seg.get("zoom_to"):   # glide toward this rect while the burst plays (e.g. a reply as it streams in)
+                d["pose2"] = solve_pose(seg["zoom_to"], *board_size(hires, seg["board"]))
+                d["z0"] = d["play_at"] + seg.get("zoom_at", 0.0)
+                d["z1"] = d["play_at"] + fj.get("length", d["frames"][-1][0])
         d["label"] = seg.get("label", label) if kind == "board" else ""   # a segment may set its own label
         if kind == "board":
             bw, bh = board_size(hires, seg["board"])
             d["pose"] = solve_pose(seg.get("focus", "full"), bw, bh)
             # same screen continues (camera glides, no dip to white); "cont": True also joins a new state of the same page
             d["cont"] = bool(prev and prev["kind"] == "board" and (prev["board"] == seg["board"] or seg.get("cont")))
-            d["prev_pose"] = prev["pose"] if d["cont"] else None
+            d["prev_pose"] = prev.get("pose2", prev["pose"]) if d["cont"] else None
             d["bsize"] = [bw, bh]
+            if seg.get("tag") and seg.get("hl"):
+                d["tag_at"] = place_tag(seg, d, hires, getattr(spec, "FRAME", False))
             # cursor: glides to "click" (a rect, with a click pulse) or else to the first highlight
             tgt = seg.get("click") or (seg["hl"][0] if seg.get("hl") else None)
             d["cur_to"] = point_at(tgt) if getattr(spec, "CURSOR", False) and tgt and seg.get("click") is not False else None
@@ -215,6 +252,12 @@ def camera(seg, t):
     e = ease(t / MOVE)
     s = math.exp(math.log(s0) * (1 - e) + math.log(s1) * e)
     cx = c0[0] * (1 - e) + c1[0] * e; cy = c0[1] * (1 - e) + c1[1] * e
+    if seg.get("pose2") and t > seg["z0"]:
+        s2, ox2, oy2 = seg["pose2"]; c2 = (ox2 + W / 2 / s2, oy2 + H / 2 / s2)
+        e2 = ease((t - seg["z0"]) / max(0.5, seg["z1"] - seg["z0"]))
+        s = math.exp(math.log(s) * (1 - e2) + math.log(s2) * e2)
+        cx, cy = cx * (1 - e2) + c2[0] * e2, cy * (1 - e2) + c2[1] * e2
+        return s, cx - W / 2 / s, cy - H / 2 / s
     s *= 1 + 0.012 * min(1.0, max(0.0, (t - MOVE) / max(1.0, seg["dur"] - MOVE)))
     return s, cx - W / 2 / s, cy - H / 2 / s
 
@@ -233,7 +276,7 @@ def draw_board(canvas, img, s, ox, oy, bw, bh):
     crop = img.resize((dw, dh), Image.BICUBIC, box=box, reducing_gap=2.0)
     canvas.paste(crop, (d0x, d0y))
 
-def highlight(canvas, rects, tag, alpha, s, ox, oy):
+def highlight(canvas, rects, tag, alpha, s, ox, oy, spot=None):
     if alpha <= 0.01: return
     pad = 10
     scr = [((x - ox) * s - pad, (y - oy) * s - pad, (x + w - ox) * s + pad, (y + h - oy) * s + pad) for x, y, w, h in rects]
@@ -250,9 +293,12 @@ def highlight(canvas, rects, tag, alpha, s, ox, oy):
     if tag:
         a, b, c, d = scr[0]
         f = font(30, 700); tw = int(text_w(tag, f)) + 36; th = 52
-        x = min(max(24, a + 6), W - 24 - tw)
-        y = b - th - 6
-        if y < max(64, TL.get("band", 0) + 4): y = d + 8
+        if spot:
+            x, y = tag_box(spot, scr[0], tw, th)
+        else:
+            x = min(max(24, a + 6), W - 24 - tw)
+            y = b - th - 6
+            if y < max(64, TL.get("band", 0) + 4): y = d + 8
         pill(canvas, x, y, tag, 30, (255, 255, 255), BLUE, alpha, wght=700, padx=18, pady=7, radius=12)
 
 CUR_GO, CUR_AT = 0.45, 1.15     # cursor starts moving / arrives (s into the segment); the spotlight waits for it
@@ -283,6 +329,11 @@ def cursor(canvas, seg, t, s, ox, oy):
             d.ellipse((c - rr, c - rr, c + rr, c + rr), outline=BLUE + (int(200 * (1 - u)),), width=3 * k)
     # a dark arrow while moving; on "click" segments it turns into a pointing hand once it lands. Tip at (0, 0).
     hand = seg["cur_click"] and t >= CUR_AT - 0.05
+    draw_pointer(layer, c, k, hand, sc)
+    layer = layer.resize((size, size), Image.LANCZOS)
+    canvas.paste(layer, (int(x - size / 2), int(y - size / 2)), layer)
+
+def draw_pointer(layer, c, k, hand, sc=1.0):
     shape = HAND if hand else ARROW
     z = 1.5 * sc * (1.35 if hand else 1)
     pts = lambda dx, dy: [(c + (px * z + dx) * k, c + (py * z + dy) * k) for px, py in shape]
@@ -295,8 +346,6 @@ def cursor(canvas, seg, t, s, ox, oy):
             d.line([(c + fx * z * k, c + 7.3 * z * k), (c + fx * z * k, c + 11.3 * z * k)], fill=(17, 24, 39, 255), width=int(1.2 * k))
     else:
         d.polygon(pts(0, 0), fill=(17, 24, 39, 255), outline=(255, 255, 255, 255), width=int(1.6 * k))
-    layer = layer.resize((size, size), Image.LANCZOS)
-    canvas.paste(layer, (int(x - size / 2), int(y - size / 2)), layer)
 
 def board_at(seg, t):
     """The still, or for a burst the frame showing at t."""
@@ -325,7 +374,7 @@ def render_board(seg, t):
     hl_in = CUR_AT if seg.get("cur_to") else HL_IN
     a = min(ease((t - hl_in) / HL_FADE), ease((seg["dur"] - t) / 0.3))
     if seg.get("hl"):
-        highlight(canvas, seg["hl"], seg.get("tag"), a, s, ox, oy)
+        highlight(canvas, seg["hl"], seg.get("tag"), a, s, ox, oy, seg.get("tag_at"))
     if seg.get("cur_to"):
         cursor(canvas, seg, t, s, ox, oy)
     if TL.get("band"):
@@ -591,7 +640,70 @@ def write_script(tl, spec, path):
         L.append("| %s | %s | %s | %s | %s |" % (mmss(s["start"]), chap if s["kind"] != "card" else "Intro/closing", board, s.get("tag", "") or "", (s.get("say") or "").replace("|", "/")))
     open(path, "w").write("\n".join(L) + "\n")
 
-def encode(tl, work, out_dir, name, audio_dir, workers):
+def make_cover(spec, tl, hires, out_dir, name):
+    """<name>-cover.png (1920x1080) and <name>-cover.jpg (1280x720, for YouTube): title on the left, a framed
+    close-up of one screen with its highlight and the hand pointer on the right. spec COVER = {"board", "focus",
+    "hl", "title", "sub", "eyebrow"} picks it (default: the first segment with a highlight); COVER = False skips it."""
+    cfg = getattr(spec, "COVER", None)
+    if cfg is False: return None
+    seg = next((x for x in tl["segs"] if x["kind"] == "board" and x.get("hl")), None)
+    card = next((x for x in tl["segs"] if x["kind"] == "card"), {})
+    cfg = dict(cfg or {})
+    if "board" not in cfg:
+        if not seg: return None
+        foc = seg.get("focus") if isinstance(seg.get("focus"), (list, tuple)) else seg["hl"][0]
+        cfg.update(board=seg["board"], focus=foc, hl=seg["hl"][:1])
+    bw, bh = board_size(hires, cfg["board"])
+    CW, CH, BARH = 1040, 650, 34
+    foc = cfg.get("focus")
+    fx, fy, fw, fh = foc if isinstance(foc, (list, tuple)) else (0, 0, bw, bh)
+    cx, cy = fx + fw / 2, fy + fh / 2                       # widen the focus to the window's shape, inside the screen
+    fw, fh = max(fw * 1.15, fh * 1.15 * CW / CH), 0
+    fw = min(fw, bw, bh * CW / CH); fh = fw * CH / CW
+    fx, fy = min(max(cx - fw / 2, 0), bw - fw), min(max(cy - fh / 2, 0), bh - fh)
+    with Image.open(os.path.join(hires, cfg["board"] + ".png")) as im:
+        shot = im.convert("RGB").crop((int(fx * HI), int(fy * HI), int((fx + fw) * HI), int((fy + fh) * HI))).resize((CW, CH), Image.LANCZOS)
+    z = CW / fw; dr = ImageDraw.Draw(shot)
+    for x, y, w, h in cfg.get("hl", []):
+        dr.rounded_rectangle(((x - fx) * z - 8, (y - fy) * z - 8, (x + w - fx) * z + 8, (y + h - fy) * z + 8), 14, outline=BLUE, width=5)
+    canvas = studio_bg().copy()
+    X0, Y0 = 790, (H - CH - BARH) // 2
+    sh = Image.new("L", (W, H), 0); ImageDraw.Draw(sh).rounded_rectangle((X0 + 4, Y0 + 18, X0 + CW - 4, Y0 + BARH + CH + 22), 20, fill=80)
+    canvas.paste((15, 23, 42), (0, 0), sh.filter(ImageFilter.GaussianBlur(30)))
+    win = Image.new("RGB", (CW, BARH + CH), (248, 250, 252)); d = ImageDraw.Draw(win)
+    for n, col in enumerate(((248, 113, 113), (251, 191, 36), (74, 222, 128))):
+        d.ellipse((22 + n * 20 - 6, BARH / 2 - 6, 22 + n * 20 + 6, BARH / 2 + 6), fill=col)
+    d.line((0, BARH - 1, CW, BARH - 1), fill=(226, 232, 240)); win.paste(shot, (0, BARH))
+    m = Image.new("L", (CW * 2, (BARH + CH) * 2), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, CW * 2 - 1, (BARH + CH) * 2 - 1), 32, fill=255)
+    canvas.paste(win, (X0, Y0), m.resize((CW, BARH + CH), Image.LANCZOS))
+    if cfg.get("hl"):
+        px, py = point_at(cfg["hl"][0]); px, py = X0 + (px - fx) * z, Y0 + BARH + (py - fy) * z
+        k, size = 3, 160; layer = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0))
+        draw_pointer(layer, size * k / 2, k, True, 1.25)
+        layer = layer.resize((size, size), Image.LANCZOS); canvas.paste(layer, (int(px - size / 2), int(py - size / 2)), layer)
+    dd = ImageDraw.Draw(canvas); X, y = 110, 0
+    eyebrow, title, sub = cfg.get("eyebrow", card.get("eyebrow", "")), cfg.get("title", spec.TITLE), cfg.get("sub", card.get("sub", ""))
+    tl_lines = wrap(title, font(96, 800), 640); sub_lines = wrap(sub, font(40, 400), 620) if sub else []
+    hgt = (90 if eyebrow else 0) + len(tl_lines) * 106 + (24 + len(sub_lines) * 52 if sub_lines else 0)
+    y = (H - hgt) // 2
+    if eyebrow:
+        f = font(28, 700); x = X
+        for chx in eyebrow: dd.text((x, y), chx, font=f, fill=BLUE); x += f.getlength(chx) + 4
+        dd.rectangle((X, y + 52, X + 64, y + 58), fill=BLUE); y += 90
+    for ln in tl_lines: dd.text((X, y), ln, font=font(96, 800), fill=INK); y += 106
+    y += 24
+    for ln in sub_lines: dd.text((X, y), ln, font=font(40, 400), fill=(71, 85, 105)); y += 52
+    png, jpg = os.path.join(out_dir, name + "-cover.png"), os.path.join(out_dir, name + "-cover.jpg")
+    canvas.save(png); canvas.resize((1280, 720), Image.LANCZOS).save(jpg, quality=90)
+    return jpg
+
+def attach_cover(path, cover):
+    tmp = path + ".tmp.mp4"
+    subprocess.check_call([FFMPEG, "-y", "-loglevel", "error", "-i", path, "-i", cover, "-map", "0", "-map", "1", "-c", "copy",
+                           "-disposition:v:1", "attached_pic", "-movflags", "+faststart", tmp])
+    os.replace(tmp, path)
+
+def encode(tl, work, out_dir, name, audio_dir, workers, cover=None):
     work = os.path.abspath(work)   # the concat list resolves paths from its own folder
     os.makedirs(work, exist_ok=True); os.makedirs(out_dir, exist_ok=True)
     tl_path = os.path.join(work, "timeline.json"); json.dump(tl, open(tl_path, "w"))
@@ -608,12 +720,14 @@ def encode(tl, work, out_dir, name, audio_dir, workers):
     share = os.path.join(out_dir, name + "-share.mp4")   # ~2.5x smaller, for chat and email
     subprocess.check_call([FFMPEG, "-y", "-loglevel", "error", "-i", mp4, "-c:v", "libx264", "-preset", "slow", "-crf", "24",
                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", share])
+    if cover:   # shown by Finder, Drive and chat apps before playing
+        attach_cover(mp4, cover); attach_cover(share, cover)
     return mp4, share
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["build", "frames", "script"]); ap.add_argument("spec")
+    ap.add_argument("cmd", choices=["build", "frames", "script", "cover"]); ap.add_argument("spec")
     ap.add_argument("times", nargs="*", type=float)
     ap.add_argument("--hires", required=True); ap.add_argument("--audio", required=True); ap.add_argument("--work", required=True)
     ap.add_argument("--out"); ap.add_argument("--name"); ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
@@ -625,10 +739,13 @@ if __name__ == "__main__":
         tl_path = os.path.join(a.work, "timeline.json"); json.dump(tl, open(tl_path, "w")); init_worker(tl_path)
         for t in a.times:
             render_frame(t).save(os.path.join(a.work, "frame_%07.2f.png" % t)); print("frame", t)
+    elif a.cmd == "cover":
+        os.makedirs(a.out, exist_ok=True); print(make_cover(spec, tl, a.hires, a.out, a.name))
     elif a.cmd == "script":
         os.makedirs(a.out, exist_ok=True)
         write_script(tl, spec, os.path.join(a.out, a.name + "-script.md"))
     else:
         os.makedirs(a.out, exist_ok=True)
         write_script(tl, spec, os.path.join(a.out, a.name + "-script.md"))
-        print(encode(tl, a.work, a.out, a.name, a.audio, a.workers), "duration", mmss(tl["total"]))
+        cover = make_cover(spec, tl, a.hires, a.out, a.name)
+        print(encode(tl, a.work, a.out, a.name, a.audio, a.workers, cover), "duration", mmss(tl["total"]))

@@ -1,6 +1,6 @@
 {
   "name": "dashboard-walkthrough",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Make a narrated 1080p walkthrough video of a web app: a live Playwright recording with cursor and chips, or a stills tour that zooms, pans and spotlights 3x screenshots or design boards. Voiceover, captions, finished MP4.",
   "author": {
     "name": "Husain Sabir",

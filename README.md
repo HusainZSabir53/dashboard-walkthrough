@@ -3,7 +3,7 @@
 A Claude Code skill that makes **narrated walkthrough videos of web apps**: 1080p MP4 with voiceover and captions, in two modes.
 
 - **Live recording.** You write a scene list (what to show, what to say); the engine drives the running app in a browser with a soft cursor, highlight rings, identity and section chips and a phone-view segment, then muxes neural-TTS narration.
-- **Stills tour.** You capture the real screens as 3x screenshots (read-only, safe on a shared site) or render design boards, then write a spec of chapters and segments. The engine zooms and pans across the stills, spotlights the elements you name, adds tags, captions and chapter cards, and narrates with a local Kokoro voice. Optional extras: motion bursts (typing, panels sliding in, replies streaming, captured frame by frame so they stay sharp), a pointer that glides to each spotlight, word-by-word captions, a studio window frame, motion blur on camera moves, and a quiet music bed with soft sound effects.
+- **Stills tour.** You capture the real screens as 3x screenshots (read-only, safe on a shared site) or render design boards, then write a spec of chapters and segments. The engine zooms and pans across the stills, spotlights the elements you name, adds tags, captions and chapter cards, and narrates with a local Kokoro voice. Optional extras: motion bursts (typing, panels sliding in, replies streaming, captured frame by frame so they stay sharp), a pointer that glides to each spotlight, word-by-word captions, a studio window frame, motion blur on camera moves, a quiet music bed with soft sound effects, and a cover thumbnail built into the mp4.
 
 ![A stills tour of a demo shipping app: late orders on the dashboard, a search typed letter by letter, an order timeline sliding in, and an assistant reply streaming, with a pointer and captions](docs/demo.gif)
 
@@ -56,7 +56,7 @@ $S/stills/.venv/bin/python $S/stills/engine.py frames walkthrough/spec.py 12 40 
 $S/stills/.venv/bin/python $S/stills/engine.py build  walkthrough/spec.py --hires walkthrough/shots --audio walkthrough/audio --work walkthrough/work --out out --name tour
 ```
 
-`build` writes `tour.mp4`, `tour-share.mp4` (about 2.5x smaller, for chat and email) and `tour-script.md` (every line with its start time).
+`build` writes `tour.mp4`, `tour-share.mp4` (about 2.5x smaller, for chat and email), `tour-cover.png` and `tour-cover.jpg` (the thumbnail, also inside both mp4s) and `tour-script.md` (every line with its start time).
 
 See [SKILL.md](skills/dashboard-walkthrough/SKILL.md) for both processes, the house styles, the scene and spec formats, and the gotchas learned the hard way. Starters: [scenes.example.js](skills/dashboard-walkthrough/templates/scenes.example.js), [capture.example.mjs](skills/dashboard-walkthrough/templates/capture.example.mjs), [spec.example.py](skills/dashboard-walkthrough/templates/spec.example.py).
 
