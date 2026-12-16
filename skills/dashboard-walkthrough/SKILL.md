@@ -177,6 +177,8 @@ $S/stills/setup.sh
 | Chapter label | The chapter's `label`, top left, on a plain band (`LABEL_BAND = 84`) so screens never sit under it |
 | Captions | Sentence by sentence, bottom centre, timed to the measured audio. `WORD_CAPTIONS = True`: words brighten from grey to white as they are spoken |
 | Pointer | `CURSOR = True`: an arrow pointer glides to each spotlight and the spotlight appears as it lands; its tip sits inside the lower-right corner so it never covers a label. `"click": rect` points at that rect instead and adds a click pulse (use it for buttons); `"click": False` hides it for one segment |
+| Studio frame | `FRAME = True`: the screen sits in a rounded window with a slim title bar (the chapter label goes there) on a soft gradient, the page fills the window like a browser, and captions get their own strip below it instead of covering the screen. Ignores `LABEL_BAND` |
+| Sound | `MUSIC = "bed"`: a quiet built-in music bed (made in code, free to use) about 13 dB under the voice, dipping further while it speaks; or a path to your own royalty-free track. `SFX = True`: a soft whoosh on each new screen and a light click on `"click"` segments |
 | Voice | Kokoro-82M `af_heart` at 1.05, local and free. 9 to 14 words per screen segment (12 words is about 4.5 s) |
 | Output | `<name>.mp4` (H.264 crf 17), `<name>-share.mp4` (crf 24, about 2.5x smaller, for chat and email) and `<name>-script.md` (every line with its start time). No WebM: nobody used it |
 
@@ -212,7 +214,8 @@ await cap.rec("orders", {                                   // boxes for the spe
 ## 2. Spec
 
 A spec is plain Python (`templates/spec.example.py`): `NAME`, `TITLE`, optional `LABEL_BAND`, `VOICE`,
-`SPEED`, `CURSOR`, `WORD_CAPTIONS`, and `SEGS`, played in order. Rects are `(x, y, w, h)` in shot pixels; load `boxes.json` and use them directly.
+`SPEED`, `CURSOR`, `WORD_CAPTIONS`, `FRAME`, `MUSIC`, `SFX`, and `SEGS`, played in order. For a polished tour,
+turn all of them on (see the template); every one is off by default. Rects are `(x, y, w, h)` in shot pixels; load `boxes.json` and use them directly.
 
 ```python
 {"kind": "card", "eyebrow": "WHY IT MATTERS", "title": "...", "sub": "...", "items": ["..."], "numbered": True, "big": True, "say": "..."}

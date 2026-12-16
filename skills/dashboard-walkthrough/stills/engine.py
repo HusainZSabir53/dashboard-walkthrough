@@ -89,7 +89,11 @@ def board_size(hires, name, cache={}):
             cache[name] = (im.width / HI, im.height / HI)
     return cache[name]
 
+FRAMED = False  # spec FRAME: no corner label or caption over the screen, so the page may fill the whole window
+
 def solve_pose(focus, bw, bh):
+    if FRAMED:
+        return solve_pose_framed(focus, bw, bh)
     if focus == "full":
         top = max(72, BAND + 8)
         s = min(1840 / bw, (952 - top) / bh)
@@ -125,9 +129,18 @@ def point_at(r):
     """Where the pointer tip lands: inside the lower-right corner, so the arrow never covers the label."""
     return [r[0] + r[2] - min(14, r[2] * 0.2), r[1] + r[3] - min(8, r[3] * 0.25)]
 
+def solve_pose_framed(focus, bw, bh):
+    """Like a browser window: never narrower than the page, never past its edges."""
+    fx, fy, fw, fh = (0, 0, bw, min(bh, bw * H / W)) if focus == "full" else focus
+    s = max(min((W - 120) / fw, (H - 100) / fh, SMAX), W / bw)
+    ox = min(max(fx + fw / 2 - W / 2 / s, 0), bw - W / s)
+    oy = min(max(fy + fh / 2 - H / 2 / s, 0), max(0, bh - H / s))
+    return [s, ox, oy]
+
 def build_timeline(spec, hires, audio):
-    global BAND
-    BAND = getattr(spec, "LABEL_BAND", 0)
+    global BAND, FRAMED
+    FRAMED = getattr(spec, "FRAME", False)
+    BAND = 0 if getattr(spec, "FRAME", False) else getattr(spec, "LABEL_BAND", 0)   # framed: the label goes in the title bar
     durs = json.load(open(os.path.join(audio, "durations.json")))
     segs, t, label, prev = [], 0.0, "", None
     for i, seg in enumerate(spec.SEGS):
@@ -168,7 +181,8 @@ def build_timeline(spec, hires, audio):
             d["words"] = word_times(seg["say"], d["audio_start"] + on, d["audio_start"] + off)
         segs.append(d); t += d["dur"]; prev = d
     return {"segs": segs, "total": t + 0.6, "hires": hires, "name": spec.NAME, "band": BAND,
-            "word_caps": getattr(spec, "WORD_CAPTIONS", False)}
+            "word_caps": getattr(spec, "WORD_CAPTIONS", False), "frame": getattr(spec, "FRAME", False),
+            "music": getattr(spec, "MUSIC", None), "sfx": getattr(spec, "SFX", False)}
 
 
 # ---------- frame rendering (runs in workers) ----------
@@ -280,13 +294,13 @@ def render_board(seg, t):
         ImageDraw.Draw(canvas).rectangle((0, 0, W, TL["band"]), fill=BG)
         ImageDraw.Draw(canvas).line((0, TL["band"], W, TL["band"]), fill=(203, 213, 225), width=2)
     # chapter label, top left
-    if seg["label"]:
+    if seg["label"] and not TL.get("frame"):
         pill(canvas, 36, 26, seg["label"], 24, (30, 41, 59), (255, 255, 255), 0.94, wght=600, border=(203, 213, 225))
     return canvas
 
 def render_card(seg, t):
     chap = seg["kind"] == "chapter"
-    canvas = Image.new("RGB", (W, H), (244, 247, 252) if chap else (253, 253, 253))
+    canvas = studio_bg().copy() if TL.get("frame") else Image.new("RGB", (W, H), (244, 247, 252) if chap else (253, 253, 253))
     d = ImageDraw.Draw(canvas)
     X = 200
     els = []  # (appear_time, draw_fn(y, alpha) -> height)
@@ -343,9 +357,45 @@ def make_item(seg, k, it):
             dd.text((250, y + j * 48), ln, font=f, fill=(30, 41, 59))
     return fn
 
+# Studio frame (spec FRAME = True): the screen sits in a rounded window with a slim title bar, on a soft gradient,
+# and the captions get their own strip below it instead of covering the screen.
+WX, WY, WW, WH, BAR = 160, 26, 1600, 900, 34
+_studio = {}
+def studio_bg():
+    if "bg" not in _studio:
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        u = np.clip((xx / W) * 0.55 + (yy / H) * 0.45, 0, 1)[..., None]
+        a, b = np.array([241, 245, 250], np.float32), np.array([221, 231, 248], np.float32)
+        _studio["bg"] = Image.fromarray((a * (1 - u) + b * u).astype(np.uint8))
+        k = 2; win = (WX, WY, WX + WW, WY + BAR + WH)
+        sh = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(sh).rounded_rectangle((win[0] + 4, win[1] + 18, win[2] - 4, win[3] + 22), 22, fill=70)
+        _studio["shadow"] = sh.filter(ImageFilter.GaussianBlur(28))
+        m = Image.new("L", (WW * k, (BAR + WH) * k), 0)
+        ImageDraw.Draw(m).rounded_rectangle((0, 0, WW * k - 1, (BAR + WH) * k - 1), 16 * k, fill=255)
+        _studio["mask"] = m.resize((WW, BAR + WH), Image.LANCZOS)
+        bar = Image.new("RGB", (WW, BAR), (248, 250, 252)); d = ImageDraw.Draw(bar)
+        for n, col in enumerate(((248, 113, 113), (251, 191, 36), (74, 222, 128))):
+            cx = 22 + n * 20; d.ellipse((cx - 6, BAR / 2 - 6, cx + 6, BAR / 2 + 6), fill=col)
+        d.line((0, BAR - 1, WW, BAR - 1), fill=(226, 232, 240), width=1)
+        _studio["bar"] = bar
+    return _studio["bg"]
+
+def framed(screen, label):
+    bg = studio_bg().copy()
+    bg.paste((15, 23, 42), (0, 0), _studio["shadow"])
+    win = Image.new("RGB", (WW, BAR + WH))
+    win.paste(_studio["bar"], (0, 0)); win.paste(screen.resize((WW, WH), Image.LANCZOS), (0, BAR))
+    if label:
+        f = font(17, 600); ImageDraw.Draw(win).text(((WW - text_w(label, f)) / 2, BAR / 2 - 11), label, font=f, fill=(71, 85, 105))
+    bg.paste(win, (WX, WY), _studio["mask"])
+    return bg
+
 def scene(i, t):
     seg = TL["segs"][i]
-    return render_board(seg, t) if seg["kind"] == "board" else render_card(seg, t)
+    if seg["kind"] == "board":
+        return framed(render_board(seg, t), seg["label"]) if TL.get("frame") else render_board(seg, t)
+    return render_card(seg, t)
 
 def caption(canvas, t):
     for seg in TL["segs"]:
@@ -364,7 +414,8 @@ def caption(canvas, t):
                     for k, ln in enumerate(lines):
                         dd.text(((bw_ - text_w(ln, f)) / 2, 14 + k * lh), ln, font=f, fill=(255, 255, 255, 255))
                 if al < 1: patch.putalpha(patch.getchannel("A").point(lambda v: int(v * al)))
-                canvas.paste(patch, ((W - bw_) // 2, H - 44 - bh_), patch)
+                y = (WY + BAR + WH + H - bh_) // 2 if TL.get("frame") and seg["kind"] == "board" else H - 44 - bh_
+                canvas.paste(patch, ((W - bw_) // 2, y), patch)
                 return
 
 def caption_words(dd, seg, sentence, lines, f, bw_, lh, t):
@@ -419,9 +470,74 @@ def build_audio(tl, audio_dir, out_wav):
             x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768
         n = min(len(x), 480); x[:n] *= np.linspace(0, 1, n); x[-n:] *= np.linspace(1, 0, n)
         a = int(s["audio_start"] * sr); buf[a:a + len(x)] += x
+    if tl.get("music") or tl.get("sfx"):
+        buf = mix_score(tl, buf, sr)
     pcm = (np.clip(buf, -1, 1) * 32767).astype("<i2")
     with wave.open(out_wav, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes(pcm.tobytes())
+
+# ---------- score: a quiet music bed that ducks under the voice, and soft effects (spec MUSIC, SFX) ----------
+def lowpass(x, hz, sr):
+    X = np.fft.rfft(x); f = np.fft.rfftfreq(len(x), 1 / sr)
+    X *= 1 / (1 + (f / hz) ** 4)
+    return np.fft.irfft(X, len(x)).astype(np.float32)
+
+def smooth(x, n):
+    c = np.cumsum(np.concatenate([[0], x])); y = (c[n:] - c[:-n]) / n
+    return np.concatenate([y, np.full(len(x) - len(y), y[-1] if len(y) else 0)])
+
+def music_bed(n, sr):
+    """Soft pad and a slow plucked arpeggio, 90 BPM, I-vi-IV-V. Made here, so it is free to use."""
+    bar = 4 * 60 / 90; x = np.zeros(n, np.float32)
+    chords = [[261.6, 329.6, 392.0], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.7]]
+    for b in range(int(n / sr / bar) + 1):
+        ch = chords[b % 4]; st = int(b * bar * sr); m = min(int(bar * sr), n - st)
+        if m <= 0: break
+        t = np.arange(m) / sr; e = np.minimum(1, t / 0.6) * np.minimum(1, (bar - t) / 0.6)
+        x[st:st + m] += sum(np.sin(np.pi * f * t) + 0.2 * np.sin(2 * np.pi * f * t) for f in ch) * e * 0.1
+        for k in range(4):
+            f = ch[[0, 1, 2, 1][k]] * 2; ps = st + int(k * bar / 4 * sr); pm = min(int(0.9 * sr), n - ps)
+            if pm <= 0: continue
+            pt = np.arange(pm) / sr; x[ps:ps + pm] += np.sin(2 * np.pi * f * pt) * np.exp(-pt * 5) * 0.06
+    return lowpass(x, 2400, sr)
+
+def sfx_whoosh(sr, d=0.45):
+    n = int(d * sr); rng = np.random.default_rng(7)
+    k = np.sin(np.pi * np.linspace(0, 1, n)) ** 2
+    return lowpass(rng.standard_normal(n).astype(np.float32), 900, sr) * k
+
+def sfx_click(sr):
+    t = np.arange(int(0.07 * sr)) / sr
+    return (np.sin(2 * np.pi * 1100 * t) * 0.6 + np.sin(2 * np.pi * 2300 * t) * 0.25) * np.exp(-t * 90)
+
+def mix_score(tl, voice, sr):
+    n = len(voice); out = voice.copy()
+    vr = np.sqrt(np.mean(voice[np.abs(voice) > 0.01] ** 2)) if np.any(np.abs(voice) > 0.01) else 0.1
+    if tl.get("music"):
+        if tl["music"] == "bed":
+            m = music_bed(n, sr)
+        else:
+            raw = subprocess.run([FFMPEG, "-v", "error", "-i", tl["music"], "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+                                 capture_output=True, check=True).stdout
+            a = np.frombuffer(raw, np.float32); m = np.zeros(n, np.float32); m[:min(n, len(a))] = a[:n]
+        m *= vr * 0.22 / (np.sqrt(np.mean(m ** 2)) + 1e-9)            # about 13 dB under the voice
+        duck = np.clip(smooth(np.abs(voice), int(0.25 * sr)) / (vr * 0.5), 0, 1)
+        m *= 1 - 0.5 * smooth(duck, int(0.3 * sr))                       # and 6 dB lower while it speaks
+        fade = np.ones(n, np.float32); fi, fo = int(1.0 * sr), int(1.5 * sr)
+        fade[:fi] = np.linspace(0, 1, fi); fade[-fo:] = np.linspace(1, 0, fo)
+        out += m * fade
+    if tl.get("sfx"):
+        wh, ck = sfx_whoosh(sr), sfx_click(sr)
+        wh *= vr * 0.35 / (np.sqrt(np.mean(wh ** 2)) + 1e-9); ck *= vr * 0.9 / (np.abs(ck).max() + 1e-9)
+        for seg in tl["segs"]:
+            hits = []
+            if seg["start"] > 0 and not (seg["kind"] == "board" and seg["cont"]): hits.append((seg["start"] - 0.2, wh))
+            if seg.get("cur_click"): hits.append((seg["start"] + CUR_AT + 0.1, ck))
+            for at, x in hits:
+                i = int(at * sr); m = min(len(x), n - i)
+                if m > 0: out[i:i + m] += x[:m]
+    peak = np.abs(out).max()
+    return out * (0.89 / peak) if peak > 0.89 else out
 
 def mmss(t): return "%d:%04.1f" % (int(t // 60), t % 60)
 

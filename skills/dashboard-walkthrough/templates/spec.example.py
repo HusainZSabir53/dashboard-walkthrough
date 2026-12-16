@@ -7,6 +7,8 @@ NAME, TITLE = "orders-tour", "Orders"
 LABEL_BAND = 84          # plain band at the top for the chapter label, so screens never sit under it (0 = off)
 VOICE, SPEED = "af_heart", 1.05
 CURSOR, WORD_CAPTIONS = True, True   # pointer glides to each spotlight; captions brighten word by word
+FRAME = True                         # screen in a rounded window on a soft gradient; captions below it
+MUSIC, SFX = "bed", True             # quiet built-in music under the voice; soft whoosh and click
 
 
 def ch(n, title, say, sub=""):
