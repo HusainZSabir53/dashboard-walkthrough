@@ -3,11 +3,11 @@
 A Claude Code skill that makes **narrated walkthrough videos of web apps**: 1080p MP4 with voiceover and captions, in two modes.
 
 - **Live recording.** You write a scene list (what to show, what to say); the engine drives the running app in a browser with a soft cursor, highlight rings, identity and section chips and a phone-view segment, then muxes neural-TTS narration.
-- **Stills tour.** You capture the real screens as 3x screenshots (read-only, safe on a shared site) or render design boards, then write a spec of chapters and segments. The engine zooms and pans across the stills, spotlights the elements you name, adds tags, captions and chapter cards, and narrates with a local Kokoro voice. Optional extras: a pointer that glides to each spotlight, word-by-word captions, a studio window frame, and a quiet music bed with soft sound effects.
+- **Stills tour.** You capture the real screens as 3x screenshots (read-only, safe on a shared site) or render design boards, then write a spec of chapters and segments. The engine zooms and pans across the stills, spotlights the elements you name, adds tags, captions and chapter cards, and narrates with a local Kokoro voice. Optional extras: motion bursts (typing, panels sliding in, replies streaming, captured frame by frame so they stay sharp), a pointer that glides to each spotlight, word-by-word captions, a studio window frame, motion blur on camera moves, and a quiet music bed with soft sound effects.
 
-![A stills tour of a demo orders app: title card, then zooms and blue spotlights on late orders, low stock and the ship button, with captions](docs/demo.gif)
+![A stills tour of a demo shipping app: late orders on the dashboard, a search typed letter by letter, an order timeline sliding in, and an assistant reply streaming, with a pointer and captions](docs/demo.gif)
 
-*A 25-second stills tour of a small demo app, made with this skill with every extra on (GIF, no sound; the mp4 has the voiceover, music and effects).*
+*A 25-second stills tour of [a small demo app](examples/parcelry), made with this skill with every extra on (GIF, no sound; the mp4 has the voiceover, music and effects).*
 
 ## Install
 
@@ -101,6 +101,7 @@ skills/dashboard-walkthrough/
   templates/scenes.example.js       starter scenes (live)
   templates/capture.example.mjs     starter capture (stills)
   templates/spec.example.py         starter spec (stills)
+examples/parcelry/                  demo app + capture, full tour and README cut, with motion
 ```
 
 MIT — see [LICENSE](LICENSE). Inter is under the SIL Open Font License ([stills/fonts/OFL.txt](skills/dashboard-walkthrough/stills/fonts/OFL.txt)).
