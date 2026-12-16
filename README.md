@@ -5,6 +5,10 @@ A Claude Code skill that makes **narrated walkthrough videos of web apps**: 1080
 - **Live recording.** You write a scene list (what to show, what to say); the engine drives the running app in a browser with a soft cursor, highlight rings, identity and section chips and a phone-view segment, then muxes neural-TTS narration.
 - **Stills tour.** You capture the real screens as 3x screenshots (read-only, safe on a shared site) or render design boards, then write a spec of chapters and segments. The engine zooms and pans across the stills, spotlights the elements you name, adds tags, captions and chapter cards, and narrates with a local Kokoro voice.
 
+![A stills tour of a demo orders app: title card, then zooms and blue spotlights on late orders, low stock and the ship button, with captions](docs/demo.gif)
+
+*A 25-second stills tour of a small demo app, made with this skill (GIF, no sound; the mp4 has the voiceover).*
+
 ## Install
 
 As a plugin (recommended):
