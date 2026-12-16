@@ -6,6 +6,7 @@ B = json.load(open(os.path.join(os.path.dirname(__file__), "shots", "boxes.json"
 NAME, TITLE = "orders-tour", "Orders"
 LABEL_BAND = 84          # plain band at the top for the chapter label, so screens never sit under it (0 = off)
 VOICE, SPEED = "af_heart", 1.05
+CURSOR, WORD_CAPTIONS = True, True   # pointer glides to each spotlight; captions brighten word by word
 
 
 def ch(n, title, say, sub=""):
@@ -30,7 +31,7 @@ SEGS = [
 
     ch(2, "Ship it", "Second, shipping it.", "The order page"),
     b("order", B["order"]["items"], "Each order lists its items, with stock beside each line.", [B["order"]["items"]], "Items and stock"),
-    b("order", B["order"]["ship"], "One button books the courier and emails the customer.", [B["order"]["ship"]], "Ship"),
+    b("order", B["order"]["ship"], "One button books the courier and emails the customer.", [B["order"]["ship"]], "Ship") | {"click": B["order"]["ship"]},
 
     {"kind": "card", "eyebrow": "IN SHORT", "title": "Find it, check it, ship it", "numbered": True,
      "items": ["Find any order fast", "See problems early", "Ship in one step"],
