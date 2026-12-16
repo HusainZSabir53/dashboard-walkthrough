@@ -257,6 +257,10 @@ def highlight(canvas, rects, tag, alpha, s, ox, oy):
 
 CUR_GO, CUR_AT = 0.45, 1.15     # cursor starts moving / arrives (s into the segment); the spotlight waits for it
 
+ARROW = [(0, 0), (0, 25), (6, 19.5), (10, 28.5), (14, 26.8), (10.2, 18), (18, 18)]
+HAND = [(-1.7, 0), (1.7, 0), (2, 0.7), (2, 7.3), (4, 6.7), (6, 7.3), (8, 8), (10, 9.3), (10, 16), (8, 20), (0, 20),
+        (-4, 14.7), (-6, 10), (-4.7, 8.7), (-2, 10.7), (-2, 0.7)]
+
 def cursor(canvas, seg, t, s, ox, oy):
     to = seg["cur_to"]
     end = ((to[0] - ox) * s, (to[1] - oy) * s)
@@ -277,12 +281,20 @@ def cursor(canvas, seg, t, s, ox, oy):
         if 0 <= u <= 1:
             rr = (10 + 34 * ease(u)) * k
             d.ellipse((c - rr, c - rr, c + rr, c + rr), outline=BLUE + (int(200 * (1 - u)),), width=3 * k)
-    arrow = [(0, 0), (0, 25), (6, 19.5), (10, 28.5), (14, 26.8), (10.2, 18), (18, 18)]   # classic pointer, tip at (0, 0)
-    pts = lambda dx, dy, g: [(c + (px * 1.5 * sc + dx) * k, c + (py * 1.5 * sc + dy) * k) for px, py in arrow]
-    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0)); ImageDraw.Draw(shadow).polygon(pts(1.5, 2.5, 0), fill=(15, 23, 42, 90))
+    # a dark arrow while moving; on "click" segments it turns into a pointing hand once it lands. Tip at (0, 0).
+    hand = seg["cur_click"] and t >= CUR_AT - 0.05
+    shape = HAND if hand else ARROW
+    z = 1.5 * sc * (1.35 if hand else 1)
+    pts = lambda dx, dy: [(c + (px * z + dx) * k, c + (py * z + dy) * k) for px, py in shape]
+    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0)); ImageDraw.Draw(shadow).polygon(pts(1.5, 2.5), fill=(15, 23, 42, 90))
     layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
     d = ImageDraw.Draw(layer)
-    d.polygon(pts(0, 0, 0), fill=(255, 255, 255, 255), outline=(15, 23, 42, 255), width=int(1.6 * k))
+    if hand:
+        d.polygon(pts(0, 0), fill=(255, 255, 255, 255), outline=(17, 24, 39, 255), width=int(1.6 * k))
+        for fx in (2, 4, 6):
+            d.line([(c + fx * z * k, c + 7.3 * z * k), (c + fx * z * k, c + 11.3 * z * k)], fill=(17, 24, 39, 255), width=int(1.2 * k))
+    else:
+        d.polygon(pts(0, 0), fill=(17, 24, 39, 255), outline=(255, 255, 255, 255), width=int(1.6 * k))
     layer = layer.resize((size, size), Image.LANCZOS)
     canvas.paste(layer, (int(x - size / 2), int(y - size / 2)), layer)
 
