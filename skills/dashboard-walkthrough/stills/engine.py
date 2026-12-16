@@ -1,0 +1,399 @@
+"""Stills-tour engine: zoom/pan over 3x screenshots, spotlight highlights, tags, captions, cards, encode.
+
+Needs Pillow + numpy (setup.sh makes the venv) and ffmpeg. See SKILL.md, "Stills tour".
+
+  python engine.py build SPEC.py --hires SHOTS --audio AUDIO --work WORK --out OUT --name tour
+  python engine.py frames SPEC.py 12.5 40 --hires ... --audio ... --work WORK   # PNG stills at those seconds
+
+A spec file is plain Python with SEGS (list of dicts). Narration wavs come from narrate.py.
+"""
+import sys, os, json, math, re, shutil, subprocess, wave, argparse, importlib.util
+from multiprocessing import Pool
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+W, H, FPS = 1920, 1080, 30
+HERE = os.path.dirname(os.path.abspath(__file__))
+_static = os.path.join(HERE, "..", "lib", "node_modules", "ffmpeg-static", "ffmpeg")
+FFMPEG = shutil.which("ffmpeg") or (_static if os.path.exists(_static) else "ffmpeg")
+FONT = os.path.join(HERE, "fonts", "Inter-var.ttf")
+HI = 3  # screenshots are taken at 3x (deviceScaleFactor 3)
+BLUE, INK, MUTED, BG = (37, 99, 235), (15, 23, 42), (100, 116, 139), (230, 234, 241)
+LEAD, TAIL = 0.45, 0.3           # silence before/after each narration clip
+MOVE = 1.1                      # camera move time
+HL_IN, HL_FADE = 0.75, 0.35     # highlight appears this long after the segment starts
+XFADE = 0.5
+MIN_DUR = {"board": 3.9, "card": 3.0, "chapter": 2.4}
+# Safe area on screen for the focus rectangle (keeps it clear of the corner pills and the captions).
+SX0, SX1, SY0, SY1 = 60, 1860, 112, 905
+SAFE_W, SAFE_H, SAFE_CY, SMAX = 1720, 740, (112 + 905) / 2, 2.1
+BAND = 0  # spec LABEL_BAND: a plain top band (px) for the chapter label, so screens never sit under it (off by default)
+
+
+# ---------- helpers ----------
+_fc = {}
+def font(size, wght=400):
+    k = (size, wght)
+    if k not in _fc:
+        f = ImageFont.truetype(FONT, size)
+        f.set_variation_by_axes([min(32, max(14, size)), wght])
+        _fc[k] = f
+    return _fc[k]
+
+def ease(u):
+    u = min(1.0, max(0.0, u))
+    return u * u * u * (u * (u * 6 - 15) + 10)
+
+def load_spec(path):
+    s = importlib.util.spec_from_file_location("spec", path)
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+
+def text_w(txt, f):
+    return f.getlength(txt)
+
+def wrap(txt, f, maxw):
+    lines, cur = [], ""
+    for word in txt.split():
+        t = (cur + " " + word).strip()
+        if text_w(t, f) <= maxw or not cur:
+            cur = t
+        else:
+            lines.append(cur); cur = word
+    if cur: lines.append(cur)
+    return lines
+
+def pill(canvas, x, y, txt, size, fg, bg, alpha=1.0, wght=600, padx=18, pady=9, radius=None, border=None):
+    """Anti-aliased rounded label (drawn at 2x then reduced). Returns (w, h)."""
+    f2 = font(size * 2, wght)
+    tw = int(text_w(txt, f2)); asc, desc = f2.getmetrics()
+    w2, h2 = tw + padx * 4, asc + desc + pady * 4
+    patch = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
+    d = ImageDraw.Draw(patch)
+    r = h2 // 2 if radius is None else radius * 2
+    d.rounded_rectangle((0, 0, w2 - 1, h2 - 1), r, fill=bg + (255,), outline=(border + (255,)) if border else None, width=2 if border else 0)
+    d.text((padx * 2, pady * 2), txt, font=f2, fill=fg + (255,))
+    patch = patch.resize((w2 // 2, h2 // 2), Image.LANCZOS)
+    if alpha < 1:
+        a = patch.getchannel("A").point(lambda v: int(v * alpha)); patch.putalpha(a)
+    canvas.paste(patch, (int(x), int(y)), patch)
+    return w2 // 2, h2 // 2
+
+
+# ---------- timeline ----------
+def split_sentences(txt):
+    return [s for s in re.split(r"(?<=[.!?])\s+", txt.strip()) if s]
+
+def board_size(hires, name, cache={}):
+    if name not in cache:
+        with Image.open(os.path.join(hires, name + ".png")) as im:
+            cache[name] = (im.width / HI, im.height / HI)
+    return cache[name]
+
+def solve_pose(focus, bw, bh):
+    if focus == "full":
+        top = max(72, BAND + 8)
+        s = min(1840 / bw, (952 - top) / bh)
+        return [s, bw / 2 - W / 2 / s, bh / 2 - (top + bh * s / 2) / s]
+    fx, fy, fw, fh = focus
+    s = min(SAFE_W / fw, SAFE_H / fh, SMAX)
+    ox = fx + fw / 2 - W / 2 / s
+    oy = fy + fh / 2 - SAFE_CY / s
+    ox = min(max(ox, 0), bw - W / s) if bw * s >= W else (bw - W / s) / 2
+    oy = min(max(oy, 0), bh - H / s) if bh * s >= H else (bh - H / s) / 2
+    ox = max(min(ox, fx - SX0 / s), fx + fw - SX1 / s)
+    oy = max(min(oy, fy - SY0 / s), fy + fh - SY1 / s)
+    return [s, ox, oy]
+
+def build_timeline(spec, hires, audio):
+    global BAND
+    BAND = getattr(spec, "LABEL_BAND", 0)
+    durs = json.load(open(os.path.join(audio, "durations.json")))
+    segs, t, label, prev = [], 0.0, "", None
+    for i, seg in enumerate(spec.SEGS):
+        sid = "%03d" % i
+        d = dict(seg); d["i"] = i
+        kind = seg["kind"]
+        if kind == "chapter":
+            label = seg.get("label", seg["title"])
+        a = durs.get(sid)
+        ad = a["dur"] if a else 0.0
+        d["start"] = t
+        d["audio"] = a["file"] if a else None
+        d["audio_start"] = t + LEAD
+        d["audio_dur"] = ad
+        d["dur"] = max(MIN_DUR[kind], LEAD + ad + TAIL)
+        d["label"] = label if kind == "board" else ""
+        if kind == "board":
+            bw, bh = board_size(hires, seg["board"])
+            d["pose"] = solve_pose(seg.get("focus", "full"), bw, bh)
+            d["cont"] = bool(prev and prev["kind"] == "board" and prev["board"] == seg["board"])
+            d["prev_pose"] = prev["pose"] if d["cont"] else None
+            d["bsize"] = [bw, bh]
+        # captions, split by sentence proportional to length
+        caps = []
+        if seg.get("say"):
+            ss = split_sentences(seg["say"]); tot = sum(len(x) for x in ss); c = d["audio_start"]
+            for x in ss:
+                dd = ad * len(x) / tot
+                caps.append([c, c + dd, x]); c += dd
+        d["caps"] = caps
+        segs.append(d); t += d["dur"]; prev = d
+    return {"segs": segs, "total": t + 0.6, "hires": hires, "name": spec.NAME, "band": BAND}
+
+
+# ---------- frame rendering (runs in workers) ----------
+TL = None
+_imgs = {}
+def init_worker(tl_path):
+    global TL
+    TL = json.load(open(tl_path))
+
+def get_board(name):
+    if name not in _imgs:
+        if len(_imgs) > 2: _imgs.pop(next(iter(_imgs)))
+        _imgs[name] = Image.open(os.path.join(TL["hires"], name + ".png")).convert("RGB")
+    return _imgs[name]
+
+def camera(seg, t):
+    s1, ox1, oy1 = seg["pose"]
+    c1 = (ox1 + W / 2 / s1, oy1 + H / 2 / s1)
+    if seg["prev_pose"]:
+        s0, ox0, oy0 = seg["prev_pose"]; c0 = (ox0 + W / 2 / s0, oy0 + H / 2 / s0)
+    else:
+        s0 = s1 * 0.94; c0 = c1
+    e = ease(t / MOVE)
+    s = math.exp(math.log(s0) * (1 - e) + math.log(s1) * e)
+    cx = c0[0] * (1 - e) + c1[0] * e; cy = c0[1] * (1 - e) + c1[1] * e
+    s *= 1 + 0.012 * min(1.0, max(0.0, (t - MOVE) / max(1.0, seg["dur"] - MOVE)))
+    return s, cx - W / 2 / s, cy - H / 2 / s
+
+def draw_board(canvas, img, s, ox, oy, bw, bh):
+    x0, y0, x1, y1 = max(0, ox), max(0, oy), min(bw, ox + W / s), min(bh, oy + H / s)
+    if x1 <= x0 or y1 <= y0: return
+    d0x, d0y = int(round((x0 - ox) * s)), int(round((y0 - oy) * s))
+    d1x, d1y = int(round((x1 - ox) * s)), int(round((y1 - oy) * s))
+    dw, dh = d1x - d0x, d1y - d0y
+    if dw < 2 or dh < 2: return
+    dr = ImageDraw.Draw(canvas)
+    for grow, col in ((10, (224, 228, 236)), (6, (216, 221, 230)), (3, (206, 212, 223))):
+        dr.rectangle((d0x - grow, d0y - grow + 3, d1x + grow, d1y + grow + 3), fill=col)
+    box = ((ox + d0x / s) * HI, (oy + d0y / s) * HI, (ox + d1x / s) * HI, (oy + d1y / s) * HI)
+    box = (max(0, box[0]), max(0, box[1]), min(img.width, box[2]), min(img.height, box[3]))
+    crop = img.resize((dw, dh), Image.BICUBIC, box=box, reducing_gap=2.0)
+    canvas.paste(crop, (d0x, d0y))
+
+def highlight(canvas, rects, tag, alpha, s, ox, oy):
+    if alpha <= 0.01: return
+    pad = 10
+    scr = [((x - ox) * s - pad, (y - oy) * s - pad, (x + w - ox) * s + pad, (y + h - oy) * s + pad) for x, y, w, h in rects]
+    dim = Image.new("L", (W * 2, H * 2), int(255 * 0.42 * alpha))
+    line = Image.new("L", (W * 2, H * 2), 0)
+    dd, dl = ImageDraw.Draw(dim), ImageDraw.Draw(line)
+    for a, b, c, d in scr:
+        box = (a * 2, b * 2, c * 2, d * 2)
+        dd.rounded_rectangle(box, 28, fill=0)
+        dl.rounded_rectangle(box, 28, outline=int(255 * alpha), width=8)
+    dim = dim.resize((W, H), Image.BILINEAR); line = line.resize((W, H), Image.BILINEAR)
+    canvas.paste((8, 12, 28), (0, 0), dim)
+    canvas.paste(BLUE, (0, 0), line)
+    if tag:
+        a, b, c, d = scr[0]
+        f = font(30, 700); tw = int(text_w(tag, f)) + 36; th = 52
+        x = min(max(24, a + 6), W - 24 - tw)
+        y = b - th - 6
+        if y < max(64, TL.get("band", 0) + 4): y = d + 8
+        pill(canvas, x, y, tag, 30, (255, 255, 255), BLUE, alpha, wght=700, padx=18, pady=7, radius=12)
+
+def render_board(seg, t):
+    img = get_board(seg["board"]); bw, bh = seg["bsize"]
+    s, ox, oy = camera(seg, t)
+    canvas = Image.new("RGB", (W, H), BG)
+    draw_board(canvas, img, s, ox, oy, bw, bh)
+    a = min(ease((t - HL_IN) / HL_FADE), ease((seg["dur"] - t) / 0.3))
+    if seg.get("hl"):
+        highlight(canvas, seg["hl"], seg.get("tag"), a, s, ox, oy)
+    if TL.get("band"):
+        ImageDraw.Draw(canvas).rectangle((0, 0, W, TL["band"]), fill=BG)
+        ImageDraw.Draw(canvas).line((0, TL["band"], W, TL["band"]), fill=(203, 213, 225), width=2)
+    # chapter label, top left
+    if seg["label"]:
+        pill(canvas, 36, 26, seg["label"], 24, (30, 41, 59), (255, 255, 255), 0.94, wght=600, border=(203, 213, 225))
+    return canvas
+
+def render_card(seg, t):
+    chap = seg["kind"] == "chapter"
+    canvas = Image.new("RGB", (W, H), (244, 247, 252) if chap else (253, 253, 253))
+    d = ImageDraw.Draw(canvas)
+    X = 200
+    els = []  # (appear_time, draw_fn(y, alpha) -> height)
+    def add(at, h, fn): els.append((at, h, fn))
+    def txt(text, size, wght, col, maxw=1500, lh=1.18):
+        f = font(size, wght); lines = wrap(text, f, maxw); h = int(size * lh * len(lines))
+        def fn(layer, y):
+            for k, ln in enumerate(lines):
+                ImageDraw.Draw(layer).text((X, y + k * size * lh), ln, font=f, fill=col)
+        return h, fn
+    eyebrow = seg.get("eyebrow") or ("CHAPTER %s OF %s" % (seg["num"], seg["of"]) if chap else "")
+    if eyebrow:
+        f = font(26, 700)
+        def efn(layer, y, eyebrow=eyebrow, f=f):
+            dd = ImageDraw.Draw(layer); x = X
+            for ch in eyebrow:
+                dd.text((x, y), ch, font=f, fill=BLUE); x += f.getlength(ch) + 4
+            dd.rectangle((X, y + 52, X + 56, y + 57), fill=BLUE)
+        add(0.15, 76, efn)
+    th, tfn = txt(seg["title"], 96 if chap or seg.get("big") else 76, 700, INK, 1560, 1.1)
+    add(0.35, th + 30, tfn)
+    if seg.get("sub"):
+        sh, sfn = txt(seg["sub"], 42, 400, (120, 130, 148), 1500, 1.3)
+        add(0.9, sh + 30, sfn)
+    items = seg.get("items", [])
+    ad = max(seg["audio_dur"], 1.0)
+    for k, it in enumerate(items):
+        at = seg["item_at"][k] if seg.get("item_at") else LEAD + ad * (0.10 + 0.72 * k / max(1, len(items)))
+        add(at, int(40 * 1.2 * len(wrap(it, font(40, 500), 1400))) + 22, make_item(seg, k, it))
+    total = sum(h for _, h, _ in els)
+    y0 = max(150, (880 - total) // 2 + 20)
+    y = y0
+    for at, h, fn in els:
+        u = ease((t - at) / 0.7)
+        if u > 0:
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            fn(layer, y + int((1 - u) * 26))
+            if u < 1: layer.putalpha(layer.getchannel("A").point(lambda v: int(v * u)))
+            canvas.paste(layer, (0, 0), layer)
+        y += h
+    return canvas
+
+def make_item(seg, k, it):
+    f = font(40, 500)
+    lines = wrap(it, f, 1400)
+    h = int(40 * 1.2 * len(lines))
+    def fn(layer, y):
+        dd = ImageDraw.Draw(layer)
+        if seg.get("numbered"):
+            dd.text((200, y + 3), "%d" % (k + 1), font=font(34, 700), fill=BLUE)
+        else:
+            dd.ellipse((200, y + 15, 214, y + 29), fill=BLUE)
+        for j, ln in enumerate(lines):
+            dd.text((250, y + j * 48), ln, font=f, fill=(30, 41, 59))
+    return fn
+
+def scene(i, t):
+    seg = TL["segs"][i]
+    return render_board(seg, t) if seg["kind"] == "board" else render_card(seg, t)
+
+def caption(canvas, t):
+    for seg in TL["segs"]:
+        for a, b, x in seg["caps"]:
+            if a - 0.05 <= t < b + 0.1:
+                al = min(ease((t - a) / 0.15), ease((b + 0.1 - t) / 0.12)) if True else 1
+                f = font(36, 500); lines = wrap(x, f, 1500)
+                lh = 50; wmax = max(text_w(l, f) for l in lines)
+                bw_, bh_ = int(wmax) + 64, lh * len(lines) + 30
+                patch = Image.new("RGBA", (bw_, bh_), (0, 0, 0, 0))
+                ImageDraw.Draw(patch).rounded_rectangle((0, 0, bw_ - 1, bh_ - 1), 18, fill=(15, 23, 42, 222))
+                dd = ImageDraw.Draw(patch)
+                for k, ln in enumerate(lines):
+                    dd.text(((bw_ - text_w(ln, f)) / 2, 14 + k * lh), ln, font=f, fill=(255, 255, 255, 255))
+                if al < 1: patch.putalpha(patch.getchannel("A").point(lambda v: int(v * al)))
+                canvas.paste(patch, ((W - bw_) // 2, H - 44 - bh_), patch)
+                return
+
+def render_frame(t):
+    segs = TL["segs"]
+    i = next((k for k, s in enumerate(segs) if s["start"] <= t < s["start"] + s["dur"]), len(segs) - 1)
+    seg = segs[i]; lt = t - seg["start"]
+    frame = scene(i, min(lt, seg["dur"] + 0.6))
+    if lt < XFADE and not (seg["kind"] == "board" and seg["cont"]):
+        white = Image.new("RGB", (W, H), (253, 253, 253))
+        if lt < XFADE / 2:   # dip through white: old scene out, then new scene in
+            prev = scene(i - 1, segs[i - 1]["dur"]) if i > 0 else white
+            frame = Image.blend(prev, white, ease(lt / (XFADE / 2)))
+        else:
+            frame = Image.blend(white, frame, ease((lt - XFADE / 2) / (XFADE / 2)))
+    caption(frame, t)
+    if t > TL["total"] - 0.5:
+        frame = Image.blend(frame, Image.new("RGB", (W, H), (253, 253, 253)), ease((t - (TL["total"] - 0.5)) / 0.5))
+    return frame
+
+def render_chunk(args):
+    idx, f0, f1, out = args
+    p = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+                          "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "fast", "-crf", "17",
+                          "-pix_fmt", "yuv420p", "-x264-params", "keyint=30:min-keyint=30", out], stdin=subprocess.PIPE)
+    for f in range(f0, f1):
+        p.stdin.write(render_frame(f / FPS).tobytes())
+    p.stdin.close(); p.wait()
+    return out
+
+
+# ---------- audio, script, encode ----------
+def build_audio(tl, audio_dir, out_wav):
+    sr = 24000
+    buf = np.zeros(int((tl["total"] + 1) * sr), dtype=np.float32)
+    for s in tl["segs"]:
+        if not s["audio"]: continue
+        with wave.open(os.path.join(audio_dir, s["audio"])) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768
+        n = min(len(x), 480); x[:n] *= np.linspace(0, 1, n); x[-n:] *= np.linspace(1, 0, n)
+        a = int(s["audio_start"] * sr); buf[a:a + len(x)] += x
+    pcm = (np.clip(buf, -1, 1) * 32767).astype("<i2")
+    with wave.open(out_wav, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes(pcm.tobytes())
+
+def mmss(t): return "%d:%04.1f" % (int(t // 60), t % 60)
+
+def write_script(tl, spec, path):
+    L = [f"# {spec.TITLE}: narration, timings and boards", "",
+         f"Video: `{tl['name']}.mp4` (H.264/AAC, 1920x1080, 30 fps) and `{tl['name']}-share.mp4` (smaller copy). Duration {mmss(tl['total'])}.",
+         "Narration is local text-to-speech (Kokoro-82M).", "",
+         "| Start | Chapter | Board | On screen (tag) | Narration |", "|---|---|---|---|---|"]
+    chap = ""
+    for s in tl["segs"]:
+        if s["kind"] == "chapter": chap = "%s · %s" % (s["num"], s["title"])
+        board = s.get("board", "") if s["kind"] == "board" else {"card": "Card: " + s.get("title", ""), "chapter": "Chapter card"}[s["kind"]]
+        L.append("| %s | %s | %s | %s | %s |" % (mmss(s["start"]), chap if s["kind"] != "card" else "Intro/closing", board, s.get("tag", "") or "", (s.get("say") or "").replace("|", "/")))
+    open(path, "w").write("\n".join(L) + "\n")
+
+def encode(tl, work, out_dir, name, audio_dir, workers):
+    work = os.path.abspath(work)   # the concat list resolves paths from its own folder
+    os.makedirs(work, exist_ok=True); os.makedirs(out_dir, exist_ok=True)
+    tl_path = os.path.join(work, "timeline.json"); json.dump(tl, open(tl_path, "w"))
+    nf = int(math.ceil(tl["total"] * FPS)); step = 150
+    jobs = [(k, f, min(nf, f + step), os.path.join(work, "chunk%04d.mp4" % k)) for k, f in enumerate(range(0, nf, step))]
+    with Pool(workers, initializer=init_worker, initargs=(tl_path,)) as pool:
+        for k, o in enumerate(pool.imap(render_chunk, jobs)):
+            print("chunk", k + 1, "/", len(jobs), flush=True)
+    open(os.path.join(work, "list.txt"), "w").write("".join("file '%s'\n" % j[3] for j in jobs))
+    wav = os.path.join(work, "narration.wav"); build_audio(tl, audio_dir, wav)
+    mp4 = os.path.join(out_dir, name + ".mp4")
+    subprocess.check_call([FFMPEG, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", os.path.join(work, "list.txt"), "-i", wav,
+                           "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-shortest", "-movflags", "+faststart", mp4])
+    share = os.path.join(out_dir, name + "-share.mp4")   # ~2.5x smaller, for chat and email
+    subprocess.check_call([FFMPEG, "-y", "-loglevel", "error", "-i", mp4, "-c:v", "libx264", "-preset", "slow", "-crf", "24",
+                           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", share])
+    return mp4, share
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["build", "frames", "script"]); ap.add_argument("spec")
+    ap.add_argument("times", nargs="*", type=float)
+    ap.add_argument("--hires", required=True); ap.add_argument("--audio", required=True); ap.add_argument("--work", required=True)
+    ap.add_argument("--out"); ap.add_argument("--name"); ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    a = ap.parse_args()
+    spec = load_spec(a.spec)
+    tl = build_timeline(spec, a.hires, a.audio)
+    os.makedirs(a.work, exist_ok=True)
+    if a.cmd == "frames":
+        tl_path = os.path.join(a.work, "timeline.json"); json.dump(tl, open(tl_path, "w")); init_worker(tl_path)
+        for t in a.times:
+            render_frame(t).save(os.path.join(a.work, "frame_%07.2f.png" % t)); print("frame", t)
+    elif a.cmd == "script":
+        os.makedirs(a.out, exist_ok=True)
+        write_script(tl, spec, os.path.join(a.out, a.name + "-script.md"))
+    else:
+        os.makedirs(a.out, exist_ok=True)
+        write_script(tl, spec, os.path.join(a.out, a.name + "-script.md"))
+        print(encode(tl, a.work, a.out, a.name, a.audio, a.workers), "duration", mmss(tl["total"]))

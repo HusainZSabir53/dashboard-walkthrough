@@ -2,3 +2,5 @@ node_modules/
 .walkthrough/
 *.mp4
 *.webm
+skills/dashboard-walkthrough/stills/.venv/
+__pycache__/
