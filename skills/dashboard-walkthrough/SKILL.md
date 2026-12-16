@@ -173,13 +173,14 @@ $S/stills/setup.sh
 | --- | --- |
 | Arc | Title card, "what it is" card, "why it matters" card with 3 to 4 items, then numbered chapters (a chapter card, then 3 to 8 screen segments), then a closing "in short" card |
 | Camera | Zooms to fit the `focus` rectangle (max 2.1x) and glides between segments on the same screen; a new screen cross-fades through white with a small push-in |
-| Spotlight | Blue rounded outline around each `hl` rectangle, the rest dimmed; `tag` is a 2 to 4 word blue callout above the first one |
+| Spotlight | Blue rounded outline around each `hl` rectangle, the rest dimmed; `tag` is a 2 to 4 word blue callout beside the first one, placed automatically above or below, left or right, wherever it covers the least (inside the screen, off the other highlights, over the plainest pixels) |
 | Chapter label | The chapter's `label`, top left, on a plain band (`LABEL_BAND = 84`) so screens never sit under it |
 | Captions | Sentence by sentence, bottom centre, timed to the measured audio. `WORD_CAPTIONS = True`: words brighten from grey to white as they are spoken |
 | Pointer | `CURSOR = True`: a dark arrow pointer glides to each spotlight and the spotlight appears as it lands; its tip sits inside the lower-right corner so it never covers a label. `"click": rect` points at that rect instead, turns into a pointing hand as it lands and adds a click pulse (use it for buttons and links); `"click": False` hides it for one segment |
 | Studio frame | `FRAME = True`: the screen sits in a rounded window with a slim title bar (the chapter label goes there) on a soft gradient, the page fills the window like a browser, and captions get their own strip below it instead of covering the screen. Ignores `LABEL_BAND` |
 | Sound | `MUSIC = "bed"`: a quiet built-in music bed (made in code, free to use) about 13 dB under the voice, dipping further while it speaks; or a path to your own royalty-free track. `SFX = True`: a soft whoosh on each new screen and a light click on `"click"` segments |
 | Motion | `"burst": True` on a segment plays a burst captured with `cap.burst()` (typing, a panel sliding in, a reply streaming) inside the same camera, pointer and captions. Two or three per tour is what makes it feel like a working product. `BLUR = True` adds motion blur to fast camera moves |
+| Cover | Every build also writes `<name>-cover.png` (1920x1080) and `<name>-cover.jpg` (1280x720, under YouTube's 2 MB) and puts the cover in both mp4s, so Finder, Drive and chat apps show it. Title and subtitle on the left (from the first card), a framed close-up of one screen with its highlight and the hand on the right. `COVER = {"board", "focus", "hl", "title", "sub", "eyebrow"}` picks it (default: the first segment with a highlight); `COVER = False` skips it; `engine.py cover SPEC ...` makes only the cover |
 | Voice | Kokoro-82M `af_heart` at 1.05, local and free. 9 to 14 words per screen segment (12 words is about 4.5 s) |
 | Output | `<name>.mp4` (H.264 crf 17), `<name>-share.mp4` (crf 24, about 2.5x smaller, for chat and email) and `<name>-script.md` (every line with its start time). No WebM: nobody used it |
 
@@ -217,6 +218,9 @@ await cap.rec("orders", {                                   // boxes for the spe
     `await page.clock.install()` before the page loads.
   - Then a segment `{"kind": "board", "board": "search", "burst": True, ...}` plays it. Playback starts at
     `play_at` (default: just after the pointer lands), and the segment grows to fit the burst.
+  - Text that streams in is small in a wide shot: `"zoom_to": rect, "zoom_at": 1.6` glides the camera toward
+    that rect (the reply's final box) from `zoom_at` seconds into the burst until it ends, and the next segment
+    on the same page carries on from there.
   - The still before a burst is usually the same page: give the burst segment `"cont": True` so the camera
     glides on instead of dipping through white (both shots must be the same size).
 - Design boards not built yet: point `page.goto` at each board's `file://` HTML and shoot it the same way.
@@ -232,7 +236,7 @@ turn all of them on (see the template); every one is off by default. Rects are `
 ```python
 {"kind": "card", "eyebrow": "WHY IT MATTERS", "title": "...", "sub": "...", "items": ["..."], "numbered": True, "big": True, "say": "..."}
 {"kind": "chapter", "num": 1, "of": 5, "title": "Switch it on", "sub": "...", "label": "top-left label", "say": "First, ..."}
-{"kind": "board", "board": "orders", "focus": "full" | (x, y, w, h), "hl": [rect, ...], "tag": "Late orders", "say": "...", "click": rect | False, "burst": True, "play_at": 1.2, "cont": True}
+{"kind": "board", "board": "orders", "focus": "full" | (x, y, w, h), "hl": [rect, ...], "tag": "Late orders", "say": "...", "click": rect | False, "burst": True, "play_at": 1.2, "cont": True, "zoom_to": rect, "zoom_at": 1.6, "label": "..."}
 ```
 
 - `focus` is where the camera goes; `hl` is what lights up. Keep `hl` inside `focus`.

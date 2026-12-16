@@ -32,7 +32,7 @@ SEGS = [
     b("dialog", (420, 300, 600, 320), "When it's ready, one click books the courier.", [DL["dialog"]], "Ship", cont=True, click=DL["book"]),
 
     ch(3, "Just ask", "Third, just asking."),
-    b("assistant", (273, 100, 1126, 760), "Or ask in plain words. The assistant answers from your live orders.", [], None, burst=True, click=AS["ask"]),
+    b("assistant", (273, 100, 1126, 760), "Or ask in plain words. The assistant answers from your live orders.", [], None, burst=True, click=AS["ask"], zoom_to=(330, 330, 720, 150), zoom_at=1.6),
     b("assistant", (273, 100, 1126, 420), "It names each late order, says why, and suggests what to do.", [AS["reply"]], "The answer", click=False),
 
     {"kind": "card", "eyebrow": "IN SHORT", "title": "Find it, check it, ship it", "numbered": True,
