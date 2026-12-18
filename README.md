@@ -104,4 +104,6 @@ skills/dashboard-walkthrough/
 examples/parcelry/                  demo app + capture, full tour and README cut, with motion
 ```
 
+Working on the skill itself with a coding agent? Start with [AGENTS.md](AGENTS.md).
+
 MIT — see [LICENSE](LICENSE). Inter is under the SIL Open Font License ([stills/fonts/OFL.txt](skills/dashboard-walkthrough/stills/fonts/OFL.txt)).
